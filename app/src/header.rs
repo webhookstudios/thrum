@@ -1,10 +1,15 @@
 //! Unified Sedge header bar: file/undo tools, session title, transport + LCD timecode capsule,
 //! compact meters, view/inspector toggles, Export, and Main Menu.
 
-use egui::{Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2};
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    Ui, Vec2,
+};
 use sedge_kit::{self as kit, icons};
 use thrum_audio::engine::AudioEngine;
-use thrum_core::model::format_time;
+use thrum_core::model::{format_time, linear_to_db};
 
 use crate::legal::Dialog;
 use crate::state::{Action, GenerateKind, Screen, Studio, ViewMode};
@@ -157,16 +162,9 @@ pub fn show_header(ui: &mut Ui, studio: &mut Studio) {
                 studio.actions.push(Action::Stop);
             }
 
-            // Record button
+            // Record button + hover-to-select microphone menu
             let rec_active = studio.snap.recording;
             let has_in = studio.engine.has_input();
-            let rec_tip = if rec_active {
-                "Stop recording (R)"
-            } else if has_in {
-                "Record onto armed track (R)"
-            } else {
-                "Record — connect a microphone input device first"
-            };
             let (rec_rect, rec_resp) = ui.allocate_exact_size(
                 Vec2::splat(30.0),
                 if has_in || rec_active {
@@ -179,7 +177,7 @@ pub fn show_header(ui: &mut Ui, studio: &mut Studio) {
                 let red = Color32::from_rgb(0xD9, 0x45, 0x45);
                 if rec_active {
                     ui.painter().circle_filled(rec_rect.center(), 14.0, red);
-                } else if rec_resp.hovered() && has_in {
+                } else if (rec_resp.hovered() || studio.mic_menu_open) && has_in {
                     ui.painter().circle_filled(rec_rect.center(), 14.0, p.hover);
                 }
                 let dot_col = if !has_in && !rec_active {
@@ -191,8 +189,28 @@ pub fn show_header(ui: &mut Ui, studio: &mut Studio) {
                 };
                 ui.painter().circle_filled(rec_rect.center(), 6.0, dot_col);
             }
-            if rec_resp.on_hover_text(rec_tip).clicked() {
-                studio.actions.push(Action::ToggleRecord);
+            if rec_active {
+                studio.mic_menu_open = false;
+                studio.mic_menu_close_at = None;
+                if rec_resp.on_hover_text("Stop recording (R)").clicked() {
+                    studio.actions.push(Action::ToggleRecord);
+                }
+            } else {
+                if rec_resp.hovered() {
+                    studio.mic_menu_close_at = None;
+                    if !studio.mic_menu_open {
+                        studio.mic_menu_open = true;
+                        studio.cached_input_devices = AudioEngine::list_input_devices();
+                    }
+                }
+                if rec_resp.clicked() {
+                    studio.mic_menu_open = false;
+                    studio.mic_menu_close_at = None;
+                    studio.actions.push(Action::ToggleRecord);
+                }
+                if studio.mic_menu_open {
+                    show_record_mic_hover_menu(ui.ctx(), studio, rec_rect, &p);
+                }
             }
 
             if header_toggle_icon(
@@ -368,6 +386,172 @@ pub fn show_header(ui: &mut Ui, studio: &mut Studio) {
             }
         });
     });
+}
+
+fn show_record_mic_hover_menu(
+    ctx: &egui::Context,
+    studio: &mut Studio,
+    rec_rect: Rect,
+    p: &kit::Palette,
+) {
+    let anchor = Pos2::new((rec_rect.left() - 20.0).max(8.0), rec_rect.bottom() + 2.0);
+    let area_resp = egui::Area::new(egui::Id::unique("record-mic-menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(268.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}  Microphone", icons::MICROPHONE))
+                                .strong()
+                                .size(12.5),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (bar_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(66.0, 8.0), Sense::hover());
+                            let db = linear_to_db(studio.snap.mic_peak);
+                            let frac = ((db + 54.0) / 54.0).clamp(0.0, 1.0);
+                            let painter = ui.painter();
+                            painter.rect(
+                                bar_rect,
+                                CornerRadius::same(4),
+                                p.view_bg,
+                                Stroke::new(1.0, p.line),
+                                egui::StrokeKind::Inside,
+                            );
+                            if frac > 0.01 {
+                                let fill_col = if db >= -3.0 {
+                                    Color32::from_rgb(0xD9, 0x45, 0x45)
+                                } else if db >= -12.0 {
+                                    Color32::from_rgb(0xE0, 0x9F, 0x3E)
+                                } else {
+                                    Color32::from_rgb(0x3D, 0xA8, 0x6B)
+                                };
+                                let fill_rect = Rect::from_min_max(
+                                    bar_rect.min,
+                                    Pos2::new(
+                                        bar_rect.left() + bar_rect.width() * frac,
+                                        bar_rect.bottom(),
+                                    ),
+                                );
+                                painter.rect_filled(fill_rect, CornerRadius::same(4), fill_col);
+                            }
+                        });
+                    });
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new("Click Record (R) to start, or pick mic:")
+                            .small()
+                            .color(p.muted),
+                    );
+                    ui.add_space(4.0);
+
+                    ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                        let cur_in = studio
+                            .snap
+                            .input_device_name
+                            .as_deref()
+                            .unwrap_or("System default");
+                        if ui
+                            .selectable_label(
+                                studio.settings.input_device.is_none(),
+                                "System default",
+                            )
+                            .clicked()
+                        {
+                            studio.actions.push(Action::SwitchInputDevice(None));
+                        }
+                        if studio.cached_input_devices.is_empty() {
+                            ui.label(
+                                RichText::new("No input microphones detected")
+                                    .small()
+                                    .color(p.muted),
+                            );
+                        } else {
+                            let devices = studio.cached_input_devices.clone();
+                            for name in devices {
+                                let explicit =
+                                    studio.settings.input_device.as_deref() == Some(name.as_str());
+                                let active_default =
+                                    studio.settings.input_device.is_none() && cur_in == name;
+                                let label = if active_default {
+                                    format!("{name} (active)")
+                                } else {
+                                    name.clone()
+                                };
+                                if ui.selectable_label(explicit, label).clicked() {
+                                    studio.actions.push(Action::SwitchInputDevice(Some(name)));
+                                }
+                            }
+                        }
+                    });
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button(format!("{} Refresh", icons::ARROW_CLOCKWISE))
+                            .clicked()
+                        {
+                            studio.cached_input_devices = AudioEngine::list_input_devices();
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .checkbox(&mut studio.settings.overdub_monitor, "Play tracks")
+                                .on_hover_text("Play existing tracks while recording")
+                                .changed()
+                            {
+                                studio.settings.save(&studio.paths.config);
+                            }
+                        });
+                    });
+                });
+        });
+
+    if studio.mic_menu_open {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
+    let menu_rect = area_resp.response.rect;
+    let bridge = Rect::from_min_max(
+        Pos2::new(
+            rec_rect.left().min(menu_rect.left()),
+            rec_rect.bottom() - 2.0,
+        ),
+        Pos2::new(
+            rec_rect.right().max(menu_rect.right()),
+            menu_rect.top() + 2.0,
+        ),
+    );
+    let pointer_pos = ctx.input(|i| i.pointer.latest_pos());
+    let any_click = ctx.input(|i| i.pointer.any_pressed());
+    let over = pointer_pos.is_some_and(|pos| {
+        rec_rect.expand(4.0).contains(pos)
+            || menu_rect.expand(6.0).contains(pos)
+            || bridge.contains(pos)
+    });
+
+    if any_click && !over {
+        studio.mic_menu_open = false;
+        studio.mic_menu_close_at = None;
+    } else if over {
+        studio.mic_menu_close_at = None;
+    } else {
+        let deadline = *studio
+            .mic_menu_close_at
+            .get_or_insert_with(|| Instant::now() + Duration::from_millis(260));
+        if Instant::now() >= deadline {
+            studio.mic_menu_open = false;
+            studio.mic_menu_close_at = None;
+        } else {
+            ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
+        }
+    }
 }
 
 fn show_device_menu(button: &egui::Response, studio: &mut Studio) {

@@ -74,6 +74,9 @@ impl ThrumApp {
                 } else if self.studio.editing_marker_id.is_some() {
                     self.studio.editing_marker_id = None;
                     self.studio.focus_marker_input = false;
+                } else if self.studio.mic_menu_open {
+                    self.studio.mic_menu_open = false;
+                    self.studio.mic_menu_close_at = None;
                 } else {
                     self.studio.selection = None;
                 }

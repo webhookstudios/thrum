@@ -174,6 +174,9 @@ pub struct Studio {
     pub renaming_track_id: Option<u64>,
     pub editing_marker_id: Option<u64>,
     pub focus_marker_input: bool,
+    pub mic_menu_open: bool,
+    pub mic_menu_close_at: Option<Instant>,
+    pub cached_input_devices: Vec<String>,
 
     pub selected_track_id: Option<u64>,
     pub selected_clip_id: Option<u64>,
@@ -273,6 +276,9 @@ impl Studio {
             renaming_track_id: None,
             editing_marker_id: None,
             focus_marker_input: false,
+            mic_menu_open: false,
+            mic_menu_close_at: None,
+            cached_input_devices: Vec::new(),
             selected_track_id,
             selected_clip_id: None,
             selection: None,
@@ -1226,6 +1232,11 @@ impl Studio {
                     self.settings.input_device = dev.clone();
                     self.settings.save(&self.paths.config);
                     self.engine.switch_input_device(dev.as_deref());
+                    let msg = match dev {
+                        Some(name) => format!("Microphone switched to {name}"),
+                        None => "Microphone set to System default".into(),
+                    };
+                    self.toast(msg, None);
                 }
                 Action::Quit => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
