@@ -236,6 +236,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn auto_voice_preset_calibrates_eq_and_leveling() {
+        let sr = 48_000;
+        let quiet_voice = generate_tone(1, sr, ToneWaveform::Sine, 400.0, 0.06, 0.6);
+        let mut fx_voiceover = thrum_core::model::TrackEffects::default();
+        crate::dsp::auto_calibrate_voice_preset(
+            &quiet_voice.samples,
+            sr,
+            thrum_core::model::EasyVoicePreset::Voiceover,
+            &mut fx_voiceover,
+        );
+        assert!(fx_voiceover.auto_voice_enabled);
+        assert!(fx_voiceover.eq_enabled);
+        assert_eq!(
+            fx_voiceover.voice_preset,
+            Some(thrum_core::model::EasyVoicePreset::Voiceover)
+        );
+        assert!(
+            fx_voiceover.comp_makeup_db > 3.0,
+            "expected positive makeup gain for quiet speech, got {}",
+            fx_voiceover.comp_makeup_db
+        );
+
+        let mut fx_warm = thrum_core::model::TrackEffects::default();
+        crate::dsp::auto_calibrate_voice_preset(
+            &quiet_voice.samples,
+            sr,
+            thrum_core::model::EasyVoicePreset::WarmSmooth,
+            &mut fx_warm,
+        );
+        assert_ne!(fx_voiceover.eq_high_db, fx_warm.eq_high_db);
+    }
+
     fn rms(slice: &[f32]) -> f32 {
         let s: f64 = slice.iter().map(|&v| (v as f64) * (v as f64)).sum();
         (s / slice.len().max(1) as f64).sqrt() as f32

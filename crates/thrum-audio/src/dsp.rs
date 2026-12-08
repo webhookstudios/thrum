@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
-use thrum_core::model::{HumFilter, TrackEffects, db_to_linear, linear_to_db};
+use thrum_core::model::{EasyVoicePreset, HumFilter, TrackEffects, db_to_linear, linear_to_db};
 
 pub const FFT_SIZE: usize = 1024;
 pub const FFT_HOP: usize = 512;
@@ -970,6 +970,146 @@ pub fn compute_spectrogram(samples: &[f32], sample_rate: u32, start_frame: usize
         }
     }
     out
+}
+
+/// Automatically calibrate 3-band EQ, leveling, de-esser, gate, and noise cleanup around `preset`
+/// by analyzing the track's audio (`samples` interleaved stereo at `sample_rate`).
+pub fn auto_calibrate_voice_preset(
+    samples: &[f32],
+    sample_rate: u32,
+    preset: EasyVoicePreset,
+    fx: &mut TrackEffects,
+) {
+    fx.apply_easy_voice(preset);
+    if preset == EasyVoicePreset::NaturalReset {
+        fx.auto_voice_enabled = false;
+        return;
+    }
+
+    fx.auto_voice_enabled = true;
+    fx.bypass_all = false;
+    fx.eq_enabled = true;
+
+    let (target_rms_db, target_low_rel, target_high_rel, mid_hz, base_eq_low, base_eq_mid, base_eq_high) =
+        match preset {
+            EasyVoicePreset::CleanVoice => (-18.0f32, -1.5f32, -3.5f32, 2_200.0f32, -0.5f32, 1.0f32, 1.5f32),
+            EasyVoicePreset::Podcast => (-16.0, 0.5, -3.0, 1_800.0, 1.0, -1.0, 2.0),
+            EasyVoicePreset::WarmSmooth => (-18.0, 2.0, -5.0, 1_400.0, 2.0, 0.0, -1.5),
+            EasyVoicePreset::Broadcast => (-14.0, 1.0, -2.0, 2_400.0, 1.5, -1.5, 2.5),
+            EasyVoicePreset::Voiceover => (-16.0, 0.0, -2.5, 2_600.0, 0.5, -1.0, 2.5),
+            EasyVoicePreset::RoomRescue => (-17.0, -2.0, -3.0, 2_000.0, -2.0, 1.5, 1.5),
+            EasyVoicePreset::NaturalReset => unreachable!(),
+        };
+
+    let frames = samples.len() / 2;
+    if frames < 256 {
+        fx.eq_low_db = base_eq_low;
+        fx.eq_mid_hz = mid_hz;
+        fx.eq_mid_db = base_eq_mid;
+        fx.eq_high_db = base_eq_high;
+        return;
+    }
+
+    let sr = sample_rate.max(8_000) as f32;
+    let a_low = 1.0 - (-TAU * 250.0 / sr).exp();
+    let a_high_lp = 1.0 - (-TAU * 2_500.0 / sr).exp();
+    let mut lp_250 = 0.0f32;
+    let mut lp_2500 = 0.0f32;
+
+    let chunk_frames = (sample_rate as usize / 50).max(64);
+    let mut chunk_dbs = Vec::with_capacity(frames / chunk_frames + 1);
+    let mut peak = 0.0f32;
+    let mut low_sq = 0.0f64;
+    let mut mid_sq = 0.0f64;
+    let mut high_sq = 0.0f64;
+    let mut active_sq = 0.0f64;
+    let mut active_frames = 0usize;
+
+    for chunk in samples.chunks(chunk_frames * 2) {
+        let cf = chunk.len() / 2;
+        if cf == 0 {
+            continue;
+        }
+        let mut c_sq = 0.0f64;
+        for f in 0..cf {
+            let l = chunk[f * 2];
+            let r = chunk[f * 2 + 1];
+            peak = peak.max(l.abs()).max(r.abs());
+            let m = 0.5 * (l + r);
+            c_sq += (m * m) as f64;
+        }
+        let c_rms = (c_sq / cf as f64).sqrt() as f32;
+        let c_db = linear_to_db(c_rms).clamp(-96.0, 0.0);
+        chunk_dbs.push(c_db);
+
+        let active = c_db > -52.0;
+        if active {
+            active_frames += cf;
+        }
+        for f in 0..cf {
+            let m = 0.5 * (chunk[f * 2] + chunk[f * 2 + 1]);
+            lp_250 += a_low * (m - lp_250);
+            lp_2500 += a_high_lp * (m - lp_2500);
+            let low = lp_250;
+            let mid = lp_2500 - lp_250;
+            let high = m - lp_2500;
+            if active {
+                active_sq += (m * m) as f64;
+                low_sq += (low * low) as f64;
+                mid_sq += (mid * mid) as f64;
+                high_sq += (high * high) as f64;
+            }
+        }
+    }
+
+    if active_frames == 0 {
+        fx.eq_low_db = base_eq_low;
+        fx.eq_mid_hz = mid_hz;
+        fx.eq_mid_db = base_eq_mid;
+        fx.eq_high_db = base_eq_high;
+        return;
+    }
+
+    chunk_dbs.sort_by(|a, b| a.total_cmp(b));
+    let p15_idx = (chunk_dbs.len() / 7).min(chunk_dbs.len() - 1);
+    let noise_floor_db = chunk_dbs[p15_idx].clamp(-78.0, -24.0);
+    let speech_rms_db = linear_to_db((active_sq / active_frames as f64).sqrt() as f32).clamp(-60.0, -3.0);
+    let peak_db = linear_to_db(peak).clamp(-72.0, 0.0);
+
+    // Auto leveling calibrated to speech RMS and clipped safely below peak
+    fx.comp_threshold_db = (speech_rms_db - 3.0).clamp(-34.0, -8.0);
+    let needed_gain = (target_rms_db - speech_rms_db).clamp(0.0, 12.0);
+    let safe_ceiling = (-1.5 - peak_db).clamp(0.0, 12.0);
+    fx.comp_makeup_db = needed_gain.min(safe_ceiling).max(0.5);
+
+    // Auto gate & noise reduction calibrated to noise floor and SNR
+    fx.gate_threshold_db = (noise_floor_db + 7.0).clamp(-56.0, -26.0);
+    let snr_db = (speech_rms_db - noise_floor_db).max(0.0);
+    if snr_db < 18.0 {
+        fx.noise_strength = (fx.noise_strength + 0.12).clamp(0.4, 0.92);
+    } else if snr_db > 38.0 {
+        fx.noise_strength = (fx.noise_strength - 0.12).clamp(0.35, 0.85);
+    }
+
+    // Auto de-esser calibrated to speech level
+    fx.deess_threshold_db = (speech_rms_db - 4.0).clamp(-34.0, -12.0);
+
+    // Auto 3-band EQ comparing spectral balance against preset's tonal target
+    let n = active_frames as f64;
+    let low_db = linear_to_db((low_sq / n).sqrt() as f32).clamp(-72.0, 0.0);
+    let mid_db = linear_to_db((mid_sq / n).sqrt() as f32).clamp(-72.0, 0.0);
+    let high_db = linear_to_db((high_sq / n).sqrt() as f32).clamp(-72.0, 0.0);
+
+    let low_rel = low_db - mid_db;
+    let high_rel = high_db - mid_db;
+    fx.eq_low_db = (base_eq_low + (target_low_rel - low_rel) * 0.45).clamp(-4.5, 4.5);
+    fx.eq_high_db = (base_eq_high + (target_high_rel - high_rel) * 0.45).clamp(-4.5, 4.5);
+    fx.eq_mid_hz = mid_hz;
+    fx.eq_mid_db = if low_rel > 2.5 {
+        (base_eq_mid - 0.8).clamp(-4.0, 4.0)
+    } else {
+        base_eq_mid
+    };
 }
 
 

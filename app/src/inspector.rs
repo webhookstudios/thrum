@@ -9,7 +9,7 @@ use egui::{
 use sedge_kit::{self as kit, icons};
 use thrum_audio::dsp::{SPEC_BANDS, eq_curve_db};
 use thrum_core::edit::ToneWaveform;
-use thrum_core::model::{EasyVoicePreset, FadeCurve, HumFilter, TrackEffects, format_time};
+use thrum_core::model::{EasyVoicePreset, FadeCurve, HumFilter, TrackEffects};
 
 use crate::state::{Action, EffectSection, GenerateKind, InspectorTab, Studio};
 use crate::ui_widgets::{
@@ -41,6 +41,9 @@ pub fn show_inspector(ui: &mut Ui, studio: &mut Studio) {
 }
 
 fn active_voice_preset(fx: &TrackEffects) -> Option<EasyVoicePreset> {
+    if let Some(p) = fx.voice_preset {
+        return (p != EasyVoicePreset::NaturalReset).then_some(p);
+    }
     if !fx.leveler_enabled || !fx.voice_tone_enabled {
         return None;
     }
@@ -448,59 +451,103 @@ fn show_voice_section(
     ui.add_space(4.0);
 
     let active_p = active_voice_preset(fx);
-    ui.columns(2, |cols| {
-        if preset_tile(
-            &mut cols[0],
-            "Clean Voice",
-            "Clear, low noise",
-            active_p == Some(EasyVoicePreset::CleanVoice),
-        )
-        .clicked()
-        {
-            studio
-                .actions
-                .push(Action::ApplyVoicePresetEasy(EasyVoicePreset::CleanVoice));
+    let preset_rows = [
+        [
+            (EasyVoicePreset::CleanVoice, "Clean Voice", "Clear, low noise"),
+            (EasyVoicePreset::Podcast, "Podcast", "Full, warm & even"),
+        ],
+        [
+            (EasyVoicePreset::WarmSmooth, "Warm & Smooth", "Soft highs, gentle body"),
+            (EasyVoicePreset::Broadcast, "Broadcast", "Punchy & upfront"),
+        ],
+        [
+            (EasyVoicePreset::Voiceover, "Voiceover", "Crisp narration & air"),
+            (EasyVoicePreset::RoomRescue, "Room Rescue", "Strong cleanup & tight gate"),
+        ],
+    ];
+    for (ri, row) in preset_rows.into_iter().enumerate() {
+        if ri > 0 {
+            ui.add_space(6.0);
         }
-        if preset_tile(
-            &mut cols[1],
-            "Podcast",
-            "Full, warm & even",
-            active_p == Some(EasyVoicePreset::Podcast),
-        )
+        ui.columns(2, |cols| {
+            for (ci, (preset, title, sub)) in row.into_iter().enumerate() {
+                if preset_tile(&mut cols[ci], title, sub, active_p == Some(preset)).clicked() {
+                    studio.actions.push(Action::ApplyVoicePresetEasy(preset));
+                }
+            }
+        });
+    }
+
+    ui.add_space(8.0);
+    let auto_on = fx.auto_voice_enabled;
+    let target_name = active_p.unwrap_or(EasyVoicePreset::CleanVoice).label();
+    let auto_fill = if auto_on {
+        kit::mix(p.card_bg, p.accent_bg, if p.dark { 0.24 } else { 0.14 })
+    } else {
+        p.card_bg
+    };
+    let auto_stroke = Stroke::new(if auto_on { 1.5 } else { 1.0 }, if auto_on { p.accent } else { p.line });
+    let auto_w = ui.available_width().max(180.0);
+    let (auto_rect, auto_resp) = ui.allocate_exact_size(Vec2::new(auto_w, 42.0), Sense::click());
+    if ui.is_rect_visible(auto_rect) {
+        let fill = if auto_resp.hovered() && !auto_on {
+            kit::mix(p.card_bg, p.fg, 0.05)
+        } else {
+            auto_fill
+        };
+        ui.painter().rect_filled(auto_rect, CornerRadius::same(10), fill);
+        ui.painter().rect_stroke(
+            auto_rect,
+            CornerRadius::same(10),
+            auto_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let text_left = auto_rect.left() + 12.0;
+        let title_col = if auto_on { p.accent } else { p.fg };
+        ui.painter().text(
+            Pos2::new(text_left, auto_rect.top() + 14.0),
+            egui::Align2::LEFT_CENTER,
+            format!("{}  Auto-edit from preset", icons::SLIDERS),
+            FontId::proportional(13.0),
+            title_col,
+        );
+        let sub = if auto_on {
+            format!("Auto EQ, leveling & cleanup for {target_name}")
+        } else {
+            "Toggle on to auto-tune EQ, leveling & noise".into()
+        };
+        ui.painter().text(
+            Pos2::new(text_left, auto_rect.top() + 30.0),
+            egui::Align2::LEFT_CENTER,
+            sub,
+            FontId::proportional(10.8),
+            p.muted,
+        );
+        let badge_r = Rect::from_min_size(
+            Pos2::new(auto_rect.right() - 44.0, auto_rect.center().y - 10.0),
+            Vec2::new(34.0, 20.0),
+        );
+        let badge_bg = if auto_on {
+            p.accent_bg
+        } else {
+            kit::mix(p.view_bg, p.fg, 0.10)
+        };
+        let badge_fg = if auto_on { p.accent_fg } else { p.muted };
+        ui.painter().rect_filled(badge_r, CornerRadius::same(6), badge_bg);
+        ui.painter().text(
+            badge_r.center(),
+            egui::Align2::CENTER_CENTER,
+            if auto_on { "ON" } else { "OFF" },
+            FontId::proportional(10.5),
+            badge_fg,
+        );
+    }
+    if auto_resp
+        .on_hover_text("Toggle automatic calibration of 3-band EQ, leveler, de-esser, gate & noise cleanup based on the selected preset")
         .clicked()
-        {
-            studio
-                .actions
-                .push(Action::ApplyVoicePresetEasy(EasyVoicePreset::Podcast));
-        }
-    });
-    ui.add_space(6.0);
-    ui.columns(2, |cols| {
-        if preset_tile(
-            &mut cols[0],
-            "Warm & Smooth",
-            "Soft highs, gentle body",
-            active_p == Some(EasyVoicePreset::WarmSmooth),
-        )
-        .clicked()
-        {
-            studio
-                .actions
-                .push(Action::ApplyVoicePresetEasy(EasyVoicePreset::WarmSmooth));
-        }
-        if preset_tile(
-            &mut cols[1],
-            "Broadcast",
-            "Punchy & upfront",
-            active_p == Some(EasyVoicePreset::Broadcast),
-        )
-        .clicked()
-        {
-            studio
-                .actions
-                .push(Action::ApplyVoicePresetEasy(EasyVoicePreset::Broadcast));
-        }
-    });
+    {
+        studio.actions.push(Action::ToggleAutoVoiceEdit);
+    }
 
     ui.add_space(10.0);
 
@@ -1390,58 +1437,32 @@ fn show_clip_tab(ui: &mut Ui, studio: &mut Studio, p: &kit::Palette) {
     }
 
     ui.add_space(12.0);
+    let has_markers = !studio.project.markers.is_empty();
     ui.horizontal(|ui| {
         section_eyebrow(ui, "Markers");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.small_button(format!("{} Add", icons::PLUS)).clicked() {
                 studio.actions.push(Action::AddMarkerAtPlayhead);
             }
+            if ui
+                .add_enabled(has_markers, egui::Button::new(icons::CARET_RIGHT).small())
+                .on_hover_text("Jump to next marker (Alt+Right)")
+                .clicked()
+            {
+                studio.actions.push(Action::JumpNextMarker);
+            }
+            if ui
+                .add_enabled(has_markers, egui::Button::new(icons::CARET_LEFT).small())
+                .on_hover_text("Jump to previous marker (Alt+Left)")
+                .clicked()
+            {
+                studio.actions.push(Action::JumpPrevMarker);
+            }
         });
     });
     ui.add_space(4.0);
     kit::card(ui).inner_margin(Margin::same(10)).show(ui, |ui| {
-        if studio.project.markers.is_empty() {
-            ui.label(
-                RichText::new("No markers yet. Press M or click the ruler with Marker tool, then type a name.")
-                    .small()
-                    .color(p.muted),
-            );
-        } else {
-            let mut del_id = None;
-            let mut jump_to = None;
-            for m in &mut studio.project.markers {
-                ui.horizontal(|ui| {
-                    if ui
-                        .small_button(RichText::new(format_time(m.time_secs)).monospace().size(11.0))
-                        .on_hover_text("Jump playhead to marker")
-                        .clicked()
-                    {
-                        jump_to = Some(m.time_secs);
-                    }
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut m.label)
-                                .desired_width(142.0)
-                                .hint_text("Marker name…"),
-                        )
-                        .changed()
-                    {
-                        studio.dirty = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button(icons::TRASH).on_hover_text("Delete marker").clicked() {
-                            del_id = Some(m.id);
-                        }
-                    });
-                });
-            }
-            if let Some(t) = jump_to {
-                studio.actions.push(Action::Seek(t));
-            }
-            if let Some(id) = del_id {
-                studio.actions.push(Action::DeleteMarker(id));
-            }
-        }
+        crate::header::show_marker_rows(ui, studio, p);
     });
 
     ui.add_space(10.0);

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use sedge_kit as kit;
 use thrum_audio::dsp::{
-    capture_noise_profile, estimate_noise_profile_auto, process_buffer_with_track_fx,
-    reduce_noise_offline,
+    auto_calibrate_voice_preset, capture_noise_profile, estimate_noise_profile_auto,
+    process_buffer_with_track_fx, reduce_noise_offline,
 };
 use thrum_audio::engine::{AudioEngine, EngineSnapshot};
 use thrum_audio::export::{ExportOptions, export_audio};
@@ -129,9 +129,15 @@ pub enum Action {
     AddMarkerAtPlayhead,
     AddMarkerAt(f64),
     DeleteMarker(u64),
+    JumpToMarker(f64),
+    JumpPrevMarker,
+    JumpNextMarker,
+    MoveMarker(u64, f64),
+    ClearMarkers,
     CaptureNoiseProfile,
     AutoCleanNoise,
     ApplyVoicePresetEasy(EasyVoicePreset),
+    ToggleAutoVoiceEdit,
     BakeNoiseReduction,
     BakeTrackEffects,
     ApplyNormalizePeak(f32),
@@ -393,6 +399,15 @@ impl Studio {
         let avail = (self.timeline_width_px - 40.0).max(240.0);
         self.zoom_pps = (avail / dur as f32).clamp(MIN_ZOOM_PPS, 900.0);
         self.scroll_secs = 0.0;
+    }
+
+    pub fn jump_to_time(&mut self, secs: f64) {
+        let t = secs.max(0.0);
+        self.engine.seek_secs(t);
+        let visible_dur = (self.timeline_width_px.max(240.0) / self.zoom_pps) as f64;
+        if t < self.scroll_secs || t > self.scroll_secs + visible_dur * 0.92 {
+            self.scroll_secs = (t - visible_dur * 0.25).max(0.0);
+        }
     }
 
     pub fn open_path(&mut self, path: PathBuf) {
@@ -972,6 +987,61 @@ impl Studio {
                         self.editing_marker_id = None;
                         self.focus_marker_input = false;
                     }
+                    self.dirty = true;
+                }
+                Action::JumpToMarker(t) => {
+                    self.jump_to_time(t);
+                }
+                Action::JumpPrevMarker => {
+                    let cur = self.snap.playhead_secs;
+                    let target = self
+                        .project
+                        .markers
+                        .iter()
+                        .rev()
+                        .find(|m| m.time_secs < cur - 0.05)
+                        .or_else(|| self.project.markers.last())
+                        .map(|m| m.time_secs);
+                    if let Some(t) = target {
+                        self.jump_to_time(t);
+                    }
+                }
+                Action::JumpNextMarker => {
+                    let cur = self.snap.playhead_secs;
+                    let target = self
+                        .project
+                        .markers
+                        .iter()
+                        .find(|m| m.time_secs > cur + 0.05)
+                        .or_else(|| self.project.markers.first())
+                        .map(|m| m.time_secs);
+                    if let Some(t) = target {
+                        self.jump_to_time(t);
+                    }
+                }
+                Action::MoveMarker(mid, new_t) => {
+                    if let Some(m) = self.project.markers.iter().find(|m| m.id == mid)
+                        && (m.time_secs - new_t.max(0.0)).abs() > 1e-4
+                    {
+                        self.push_history("Move marker");
+                        if let Some(m) = self.project.markers.iter_mut().find(|m| m.id == mid) {
+                            m.time_secs = new_t.max(0.0);
+                        }
+                        self.project
+                            .markers
+                            .sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
+                        self.dirty = true;
+                    }
+                }
+                Action::ClearMarkers => {
+                    if !self.project.markers.is_empty() {
+                        self.push_history("Clear markers");
+                        self.project.markers.clear();
+                        self.editing_marker_id = None;
+                        self.focus_marker_input = false;
+                        self.dirty = true;
+                        self.toast("Cleared all markers", None);
+                    }
                 }
                 Action::CaptureNoiseProfile => {
                     let Some(sel) = self.selection.filter(|s| s.is_active()) else {
@@ -1025,21 +1095,70 @@ impl Studio {
                         continue;
                     };
                     self.push_history("Apply voice preset");
-                    if preset != EasyVoicePreset::NaturalReset {
-                        let _ = self.estimate_track_noise_profile(tid, false);
+                    if preset == EasyVoicePreset::NaturalReset {
+                        if let Some(t) = self.project.track_mut(tid) {
+                            t.fx.apply_easy_voice(preset);
+                        }
+                        self.engine.sync_project(&self.project, &self.assets);
+                        self.toast("Reset voice processing to Natural", None);
+                    } else {
+                        let auto_on = self
+                            .project
+                            .track(tid)
+                            .is_some_and(|t| t.fx.auto_voice_enabled);
+                        if auto_on {
+                            self.apply_auto_voice_calibration(tid, preset);
+                            self.engine.sync_project(&self.project, &self.assets);
+                            self.toast(
+                                format!(
+                                    "Auto-edited for {} (EQ, leveling & cleanup)",
+                                    preset.label()
+                                ),
+                                None,
+                            );
+                        } else {
+                            let _ = self.estimate_track_noise_profile(tid, false);
+                            if let Some(t) = self.project.track_mut(tid) {
+                                t.fx.apply_easy_voice(preset);
+                            }
+                            self.engine.sync_project(&self.project, &self.assets);
+                            self.toast(format!("Applied {} preset", preset.label()), None);
+                        }
                     }
-                    if let Some(t) = self.project.track_mut(tid) {
-                        t.fx.apply_easy_voice(preset);
-                    }
-                    self.engine.sync_project(&self.project, &self.assets);
-                    let msg = match preset {
-                        EasyVoicePreset::CleanVoice => "Applied Clean Voice preset",
-                        EasyVoicePreset::Podcast => "Applied Podcast preset",
-                        EasyVoicePreset::WarmSmooth => "Applied Warm & Smooth preset",
-                        EasyVoicePreset::Broadcast => "Applied Broadcast preset",
-                        EasyVoicePreset::NaturalReset => "Reset voice processing to Natural",
+                }
+                Action::ToggleAutoVoiceEdit => {
+                    let Some(tid) = self.selected_track_id else {
+                        continue;
                     };
-                    self.toast(msg, None);
+                    let Some(t) = self.project.track(tid) else {
+                        continue;
+                    };
+                    let turn_on = !t.fx.auto_voice_enabled;
+                    let preset = t.fx.voice_preset.unwrap_or(EasyVoicePreset::CleanVoice);
+                    let had_explicit_preset = t.fx.voice_preset.is_some();
+                    self.push_history("Toggle auto voice edit");
+                    if turn_on {
+                        self.apply_auto_voice_calibration(tid, preset);
+                        self.engine.sync_project(&self.project, &self.assets);
+                        self.toast(
+                            format!(
+                                "Auto-edit ON — tuned EQ, leveling & cleanup for {}",
+                                preset.label()
+                            ),
+                            None,
+                        );
+                    } else {
+                        if let Some(t) = self.project.track_mut(tid) {
+                            t.fx.auto_voice_enabled = false;
+                            if had_explicit_preset {
+                                t.fx.apply_easy_voice(preset);
+                            } else {
+                                t.fx.eq_enabled = false;
+                            }
+                        }
+                        self.engine.sync_project(&self.project, &self.assets);
+                        self.toast("Auto-edit OFF — reverted to manual preset controls", None);
+                    }
                 }
                 Action::BakeNoiseReduction => {
                     let Some(profile) = self
@@ -1300,6 +1419,41 @@ impl Studio {
         self.selected_track().and_then(|t| t.clips.first().map(|c| c.id))
     }
 
+    fn track_active_clip_audio(&self, tid: u64) -> Option<(u32, &[f32])> {
+        let cid = self
+            .selected_clip_id
+            .filter(|&cid| {
+                self.project
+                    .track(tid)
+                    .is_some_and(|t| t.clips.iter().any(|c| c.id == cid))
+            })
+            .or_else(|| self.project.track(tid).and_then(|t| t.clips.first()).map(|c| c.id))?;
+        let (_, clip) = self.project.clip(cid)?;
+        let asset = self.assets.get(clip.asset_id)?;
+        let start_f = ((clip.source_offset_secs * asset.sample_rate as f64).round() as usize)
+            .min(asset.frames());
+        let len_f = ((clip.duration_secs * asset.sample_rate as f64).round() as usize)
+            .min(asset.frames().saturating_sub(start_f));
+        Some((asset.sample_rate, &asset.samples[start_f * 2..(start_f + len_f) * 2]))
+    }
+
+    fn apply_auto_voice_calibration(&mut self, tid: u64, preset: EasyVoicePreset) {
+        let _ = self.estimate_track_noise_profile(tid, false);
+        let calibrated = {
+            let (sr, slice) = self
+                .track_active_clip_audio(tid)
+                .unwrap_or((self.project.sample_rate, &[]));
+            self.project.track(tid).map(|t| {
+                let mut next = t.fx.clone();
+                auto_calibrate_voice_preset(slice, sr, preset, &mut next);
+                next
+            })
+        };
+        if let (Some(next), Some(t)) = (calibrated, self.project.track_mut(tid)) {
+            t.fx = next;
+        }
+    }
+
     /// Estimate a noise profile from the quietest frames of a track's clip if needed (or `force`).
     pub fn estimate_track_noise_profile(&mut self, tid: u64, force: bool) -> bool {
         let already = self
@@ -1309,28 +1463,9 @@ impl Studio {
         if already && !force {
             return true;
         }
-        let cid = self
-            .selected_clip_id
-            .filter(|&cid| {
-                self.project
-                    .track(tid)
-                    .is_some_and(|t| t.clips.iter().any(|c| c.id == cid))
-            })
-            .or_else(|| self.project.track(tid).and_then(|t| t.clips.first()).map(|c| c.id));
-        let Some(cid) = cid else {
+        let Some((_, slice)) = self.track_active_clip_audio(tid) else {
             return false;
         };
-        let Some((_, clip)) = self.project.clip(cid) else {
-            return false;
-        };
-        let Some(asset) = self.assets.get(clip.asset_id) else {
-            return false;
-        };
-        let start_f = ((clip.source_offset_secs * asset.sample_rate as f64).round() as usize)
-            .min(asset.frames());
-        let len_f = ((clip.duration_secs * asset.sample_rate as f64).round() as usize)
-            .min(asset.frames().saturating_sub(start_f));
-        let slice = &asset.samples[start_f * 2..(start_f + len_f) * 2];
         let Some(profile) = estimate_noise_profile_auto(slice) else {
             return false;
         };

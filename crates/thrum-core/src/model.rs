@@ -111,6 +111,9 @@ pub struct TrackEffects {
     pub voice_mud_cut_db: f32,
     pub voice_clarity_db: f32,
     pub voice_air_db: f32,
+
+    pub voice_preset: Option<EasyVoicePreset>,
+    pub auto_voice_enabled: bool,
 }
 
 impl Default for TrackEffects {
@@ -165,12 +168,18 @@ impl Default for TrackEffects {
             voice_mud_cut_db: 0.0,
             voice_clarity_db: 0.0,
             voice_air_db: 0.0,
+
+            voice_preset: None,
+            auto_voice_enabled: false,
         }
     }
 }
 
 impl TrackEffects {
     pub fn apply_easy_voice(&mut self, preset: EasyVoicePreset) {
+        if preset != EasyVoicePreset::NaturalReset {
+            self.voice_preset = Some(preset);
+        }
         match preset {
             EasyVoicePreset::CleanVoice => {
                 self.bypass_all = false;
@@ -284,6 +293,62 @@ impl TrackEffects {
                 self.comp_makeup_db = 4.8;
                 self.eq_enabled = false;
             }
+            EasyVoicePreset::Voiceover => {
+                self.bypass_all = false;
+                self.hpf_enabled = true;
+                self.hpf_hz = 80.0;
+                self.noise_enabled = true;
+                self.noise_strength = 0.60;
+                self.noise_sensitivity = 0.48;
+                self.gate_enabled = true;
+                self.gate_threshold_db = -47.0;
+                self.gate_reduction_db = -14.0;
+                self.gate_release_ms = 140.0;
+                self.deess_enabled = true;
+                self.deess_freq_hz = 6_800.0;
+                self.deess_threshold_db = -23.0;
+                self.deess_amount = 0.45;
+                self.voice_tone_enabled = true;
+                self.voice_warmth_db = 1.2;
+                self.voice_mud_cut_db = 2.5;
+                self.voice_clarity_db = 3.2;
+                self.voice_air_db = 2.2;
+                self.leveler_enabled = true;
+                self.comp_threshold_db = -18.0;
+                self.comp_ratio = 3.2;
+                self.comp_attack_ms = 10.0;
+                self.comp_release_ms = 140.0;
+                self.comp_makeup_db = 2.6;
+                self.eq_enabled = false;
+            }
+            EasyVoicePreset::RoomRescue => {
+                self.bypass_all = false;
+                self.hpf_enabled = true;
+                self.hpf_hz = 110.0;
+                self.noise_enabled = true;
+                self.noise_strength = 0.85;
+                self.noise_sensitivity = 0.62;
+                self.gate_enabled = true;
+                self.gate_threshold_db = -38.0;
+                self.gate_reduction_db = -26.0;
+                self.gate_release_ms = 90.0;
+                self.deess_enabled = true;
+                self.deess_freq_hz = 6_400.0;
+                self.deess_threshold_db = -22.0;
+                self.deess_amount = 0.45;
+                self.voice_tone_enabled = true;
+                self.voice_warmth_db = 0.5;
+                self.voice_mud_cut_db = 4.0;
+                self.voice_clarity_db = 2.8;
+                self.voice_air_db = 1.0;
+                self.leveler_enabled = true;
+                self.comp_threshold_db = -20.0;
+                self.comp_ratio = 3.6;
+                self.comp_attack_ms = 7.0;
+                self.comp_release_ms = 120.0;
+                self.comp_makeup_db = 3.0;
+                self.eq_enabled = false;
+            }
             EasyVoicePreset::NaturalReset => {
                 let profile = self.noise_profile.take();
                 *self = Self::default();
@@ -327,13 +392,29 @@ pub enum VoicePreset {
     Broadcast,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EasyVoicePreset {
     CleanVoice,
     Podcast,
     WarmSmooth,
     Broadcast,
+    Voiceover,
+    RoomRescue,
     NaturalReset,
+}
+
+impl EasyVoicePreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CleanVoice => "Clean Voice",
+            Self::Podcast => "Podcast",
+            Self::WarmSmooth => "Warm & Smooth",
+            Self::Broadcast => "Broadcast",
+            Self::Voiceover => "Voiceover",
+            Self::RoomRescue => "Room Rescue",
+            Self::NaturalReset => "Natural",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

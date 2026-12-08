@@ -45,6 +45,7 @@ enum DragMode {
     FadeIn { clip_id: u64 },
     FadeOut { clip_id: u64 },
     MoveAutomationPoint { clip_id: u64, point_idx: usize },
+    MoveMarker { marker_id: u64 },
     PanTimeline { start_scroll: f64 },
 }
 
@@ -417,6 +418,13 @@ pub fn show_timeline(ui: &mut Ui, studio: &mut Studio, interact: &mut TimelineIn
     }
 
     if !ctx.input(|i| i.pointer.primary_down()) {
+        if matches!(interact.drag_mode, Some(DragMode::MoveMarker { .. })) {
+            studio
+                .project
+                .markers
+                .sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
+            studio.dirty = true;
+        }
         if interact.pushed_undo {
             studio.mark_audio_dirty();
         }
@@ -508,18 +516,21 @@ fn draw_ruler(
             let m_resp = ui.interact(
                 flag,
                 egui::Id::unique("marker-flag").with(m.id),
-                Sense::click(),
+                Sense::click_and_drag(),
             );
             if m_resp.hovered() {
                 marker_hovered = true;
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
-            let bg = if is_editing || m_resp.hovered() {
+            let is_dragging_this =
+                matches!(interact.drag_mode, Some(DragMode::MoveMarker { marker_id }) if marker_id == m.id);
+            let bg = if is_editing || is_dragging_this || m_resp.hovered() {
                 p.accent
             } else {
                 p.accent_bg
             };
             ui.painter().rect_filled(flag, CornerRadius::same(4), bg);
-            if is_editing {
+            if is_editing || is_dragging_this {
                 ui.painter().rect_stroke(
                     flag,
                     CornerRadius::same(4),
@@ -534,24 +545,35 @@ fn draw_ruler(
             );
             let mid = m.id;
             let mtime = m.time_secs;
-            if m_resp
+            if m_resp.drag_started_by(egui::PointerButton::Primary) {
+                studio.push_history("Move marker");
+                interact.drag_mode = Some(DragMode::MoveMarker { marker_id: mid });
+                interact.pushed_undo = true;
+                studio.editing_marker_id = None;
+                studio.focus_marker_input = false;
+                marker_clicked = true;
+            } else if m_resp
                 .clone()
-                .on_hover_text(format!("{} ({}) — click to rename", m.label, format_time(mtime)))
+                .on_hover_text(format!(
+                    "{} ({}) — drag to move · click to edit",
+                    m.label,
+                    format_time(mtime)
+                ))
                 .clicked()
             {
-                studio.actions.push(Action::Seek(mtime));
+                studio.actions.push(Action::JumpToMarker(mtime));
                 studio.editing_marker_id = Some(mid);
                 studio.focus_marker_input = true;
                 marker_clicked = true;
             }
             m_resp.context_menu(|ui| {
-                if ui.button("Rename marker").clicked() {
+                if ui.button("Rename / move marker").clicked() {
                     studio.editing_marker_id = Some(mid);
                     studio.focus_marker_input = true;
                     ui.close();
                 }
                 if ui.button("Jump playhead here").clicked() {
-                    studio.actions.push(Action::Seek(mtime));
+                    studio.actions.push(Action::JumpToMarker(mtime));
                     ui.close();
                 }
                 ui.separator();
@@ -563,9 +585,22 @@ fn draw_ruler(
         }
     }
 
+    if let Some(DragMode::MoveMarker { marker_id }) = interact.drag_mode
+        && ui.ctx().input(|i| i.pointer.primary_down())
+        && let Some(pos) = ui.ctx().pointer_latest_pos()
+    {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        let secs = (studio.scroll_secs + ((pos.x - rect.left()) / studio.zoom_pps) as f64).max(0.0);
+        if let Some(m) = studio.project.markers.iter_mut().find(|m| m.id == marker_id) {
+            m.time_secs = secs;
+            studio.dirty = true;
+        }
+    }
+
     let resp = ui.interact(rect, egui::Id::unique("thrum-ruler"), Sense::click_and_drag());
     if !marker_hovered
         && !marker_clicked
+        && !matches!(interact.drag_mode, Some(DragMode::MoveMarker { .. }))
         && (resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked())
     {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -586,13 +621,16 @@ fn draw_ruler(
         studio.engine.seek_secs(secs);
     }
 
-    // Floating inline rename popover for whichever marker is currently being edited
+    // Floating inline rename & move popover for whichever marker is currently being edited
     if let Some(edit_id) = studio.editing_marker_id {
-        if let Some(m) = studio.project.markers.iter_mut().find(|m| m.id == edit_id) {
+        let playhead = studio.snap.playhead_secs;
+        let mut close_popover = false;
+        let mut delete_marker = false;
+        let mut move_to: Option<f64> = None;
+        let mut resort = false;
+        let found = if let Some(m) = studio.project.markers.iter_mut().find(|m| m.id == edit_id) {
             let x = rect.left() + ((m.time_secs - studio.scroll_secs) as f32) * studio.zoom_pps;
-            let px = x.clamp(rect.left() + 4.0, (rect.right() - 240.0).max(rect.left() + 4.0));
-            let mut close_popover = false;
-            let mut delete_marker = false;
+            let px = x.clamp(rect.left() + 4.0, (rect.right() - 280.0).max(rect.left() + 4.0));
             egui::Area::new(egui::Id::unique("marker-rename-popover"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(Pos2::new(px, rect.bottom() + 4.0))
@@ -603,9 +641,9 @@ fn draw_ruler(
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
-                            ui.set_width(220.0);
+                            ui.set_width(264.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Name marker").strong().size(12.0));
+                                ui.label(RichText::new("Edit marker").strong().size(12.0));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
                                         RichText::new(format_time(m.time_secs))
@@ -618,7 +656,7 @@ fn draw_ruler(
                             ui.add_space(6.0);
                             let te = ui.add(
                                 egui::TextEdit::singleline(&mut m.label)
-                                    .desired_width(210.0)
+                                    .desired_width(254.0)
                                     .hint_text("e.g. Intro, Verse, Retake…"),
                             );
                             if studio.focus_marker_input {
@@ -630,6 +668,20 @@ fn draw_ruler(
                             }
                             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 close_popover = true;
+                            }
+                            ui.add_space(6.0);
+                            let (req_t, drag_changed) = crate::header::show_marker_move_strip(
+                                ui,
+                                &mut m.time_secs,
+                                playhead,
+                                &p,
+                            );
+                            if req_t.is_some() {
+                                move_to = req_t;
+                            }
+                            if drag_changed {
+                                studio.dirty = true;
+                                resort = true;
                             }
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -644,19 +696,34 @@ fn draw_ruler(
                             });
                         });
                 });
+            if close_popover && m.label.trim().is_empty() {
+                m.label = "Marker".into();
+            }
+            true
+        } else {
+            false
+        };
+
+        if !found {
+            studio.editing_marker_id = None;
+            studio.focus_marker_input = false;
+        } else {
+            if resort {
+                studio
+                    .project
+                    .markers
+                    .sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
+            }
+            if let Some(new_t) = move_to {
+                studio.actions.push(Action::MoveMarker(edit_id, new_t));
+            }
             if close_popover {
-                if m.label.trim().is_empty() {
-                    m.label = "Marker".into();
-                }
                 studio.editing_marker_id = None;
                 studio.focus_marker_input = false;
             }
             if delete_marker {
                 studio.actions.push(Action::DeleteMarker(edit_id));
             }
-        } else {
-            studio.editing_marker_id = None;
-            studio.focus_marker_input = false;
         }
     }
 
@@ -1659,7 +1726,7 @@ fn draw_track_lane(
                     studio.sync_pending = true;
                 }
             }
-            DragMode::ScrubPlayhead => {}
+            DragMode::ScrubPlayhead | DragMode::MoveMarker { .. } => {}
         }
     }
 }

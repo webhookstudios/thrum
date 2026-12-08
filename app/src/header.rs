@@ -417,6 +417,33 @@ pub fn show_header(ui: &mut Ui, studio: &mut Studio) {
                 {
                     studio.project.snap_enabled = !studio.project.snap_enabled;
                 }
+
+                let m_count = studio.project.markers.len();
+                let m_label = if m_count == 0 {
+                    format!("{} Markers", icons::FLAG)
+                } else {
+                    format!("{} Markers ({m_count})", icons::FLAG)
+                };
+                let m_fill = if m_count > 0 {
+                    kit::mix(p.header_bg, p.accent_bg, if p.dark { 0.14 } else { 0.10 })
+                } else {
+                    kit::mix(p.header_bg, p.fg, if p.dark { 0.08 } else { 0.05 })
+                };
+                let markers_btn = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(m_label)
+                                .size(12.5)
+                                .strong()
+                                .color(if m_count > 0 { p.accent } else { p.fg }),
+                        )
+                        .fill(m_fill)
+                        .stroke(Stroke::new(1.0, p.line))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(78.0, 28.0)),
+                    )
+                    .on_hover_text("Manage markers — jump to, move, rename, or delete");
+                show_markers_menu(&markers_btn, studio);
             }
         });
     });
@@ -683,6 +710,218 @@ fn update_hover_popover(
             ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
     }
+}
+
+fn show_markers_menu(button: &egui::Response, studio: &mut Studio) {
+    let p = kit::palette(&button.ctx);
+    egui::Popup::menu(button).show(|ui| {
+        ui.set_width(340.0);
+        let has_markers = !studio.project.markers.is_empty();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if ui
+                .add_enabled(has_markers, egui::Button::new(icons::CARET_LEFT).small())
+                .on_hover_text("Jump to previous marker (Alt+Left)")
+                .clicked()
+            {
+                studio.actions.push(Action::JumpPrevMarker);
+            }
+            if ui
+                .add_enabled(has_markers, egui::Button::new(icons::CARET_RIGHT).small())
+                .on_hover_text("Jump to next marker (Alt+Right)")
+                .clicked()
+            {
+                studio.actions.push(Action::JumpNextMarker);
+            }
+            ui.add_space(2.0);
+            ui.label(RichText::new("Markers").strong().size(13.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if has_markers
+                    && ui
+                        .small_button(format!("{} Clear", icons::TRASH))
+                        .on_hover_text("Delete all markers")
+                        .clicked()
+                {
+                    studio.actions.push(Action::ClearMarkers);
+                }
+                if ui
+                    .small_button(format!("{} Add here", icons::PLUS))
+                    .on_hover_text("Drop marker at playhead (M)")
+                    .clicked()
+                {
+                    studio.actions.push(Action::AddMarkerAtPlayhead);
+                }
+            });
+        });
+
+        ui.separator();
+        ScrollArea::vertical()
+            .max_height(340.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                show_marker_rows(ui, studio, &p);
+            });
+        ui.separator();
+        ui.label(
+            RichText::new("Tip: Drag marker flags directly on the timeline ruler to reposition them.")
+                .small()
+                .color(p.muted),
+        );
+    });
+}
+
+pub fn show_marker_rows(ui: &mut Ui, studio: &mut Studio, p: &kit::Palette) {
+    if studio.project.markers.is_empty() {
+        ui.label(
+            RichText::new("No markers yet. Click + Add here, press M, or click the ruler with the Marker tool.")
+                .small()
+                .color(p.muted),
+        );
+        return;
+    }
+
+    let playhead = studio.snap.playhead_secs;
+    let mut jump_to = None;
+    let mut move_req: Option<(u64, f64)> = None;
+    let mut del_id = None;
+    let mut resort = false;
+
+    for (idx, m) in studio.project.markers.iter_mut().enumerate() {
+        if idx > 0 {
+            ui.add_space(5.0);
+        }
+        egui::Frame::new()
+            .fill(p.card_bg)
+            .corner_radius(CornerRadius::same(8))
+            .stroke(Stroke::new(1.0, kit::mix(p.line, p.card_bg, 0.35)))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    if ui
+                        .small_button(
+                            RichText::new(format!("{} {}", icons::MAP_PIN, format_time(m.time_secs)))
+                                .monospace()
+                                .size(11.0),
+                        )
+                        .on_hover_text("Jump playhead & scroll to marker")
+                        .clicked()
+                    {
+                        jump_to = Some(m.time_secs);
+                    }
+                    let name_w = (ui.available_width() - 32.0).max(90.0);
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut m.label)
+                                .desired_width(name_w)
+                                .hint_text("Marker name…"),
+                        )
+                        .changed()
+                    {
+                        studio.dirty = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button(icons::TRASH)
+                            .on_hover_text("Delete marker")
+                            .clicked()
+                        {
+                            del_id = Some(m.id);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let (req_t, drag_changed) = show_marker_move_strip(ui, &mut m.time_secs, playhead, p);
+                if let Some(new_t) = req_t {
+                    move_req = Some((m.id, new_t));
+                }
+                if drag_changed {
+                    studio.dirty = true;
+                    resort = true;
+                }
+            });
+    }
+
+    if resort {
+        studio
+            .project
+            .markers
+            .sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
+    }
+    if let Some(t) = jump_to {
+        studio.actions.push(Action::JumpToMarker(t));
+    }
+    if let Some((id, new_t)) = move_req {
+        studio.actions.push(Action::MoveMarker(id, new_t));
+    }
+    if let Some(id) = del_id {
+        studio.actions.push(Action::DeleteMarker(id));
+    }
+}
+
+/// Compact row to nudge, scrub-type, or snap a marker to the playhead.
+pub fn show_marker_move_strip(
+    ui: &mut Ui,
+    time_secs: &mut f64,
+    playhead_secs: f64,
+    p: &kit::Palette,
+) -> (Option<f64>, bool) {
+    let mut move_to = None;
+    let mut drag_changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(RichText::new("Move").small().color(p.muted));
+        if ui
+            .small_button("-1s")
+            .on_hover_text("Move earlier by 1.0s")
+            .clicked()
+        {
+            move_to = Some((*time_secs - 1.0).max(0.0));
+        }
+        if ui
+            .small_button("-0.1s")
+            .on_hover_text("Move earlier by 0.1s")
+            .clicked()
+        {
+            move_to = Some((*time_secs - 0.1).max(0.0));
+        }
+        let dv = ui
+            .add(
+                egui::DragValue::new(time_secs)
+                    .speed(0.05)
+                    .range(0.0..=86_400.0)
+                    .fixed_decimals(2)
+                    .suffix("s"),
+            )
+            .on_hover_text("Drag or double-click to set exact marker time");
+        if dv.changed() {
+            drag_changed = true;
+        }
+        if ui
+            .small_button("+0.1s")
+            .on_hover_text("Move later by 0.1s")
+            .clicked()
+        {
+            move_to = Some(*time_secs + 0.1);
+        }
+        if ui
+            .small_button("+1s")
+            .on_hover_text("Move later by 1.0s")
+            .clicked()
+        {
+            move_to = Some(*time_secs + 1.0);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .small_button(format!("{} Here", icons::CROSSHAIR))
+                .on_hover_text("Move marker to current playhead")
+                .clicked()
+            {
+                move_to = Some(playhead_secs.max(0.0));
+            }
+        });
+    });
+    (move_to, drag_changed)
 }
 
 fn show_device_menu(button: &egui::Response, studio: &mut Studio) {

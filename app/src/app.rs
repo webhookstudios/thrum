@@ -174,12 +174,16 @@ impl ThrumApp {
                 if i.consume_key(Modifiers::NONE, Key::M) {
                     acts.push(Action::AddMarkerAtPlayhead);
                 }
-                if i.consume_key(Modifiers::SHIFT, Key::ArrowLeft) {
+                if i.consume_key(Modifiers::ALT, Key::ArrowLeft) {
+                    acts.push(Action::JumpPrevMarker);
+                } else if i.consume_key(Modifiers::SHIFT, Key::ArrowLeft) {
                     acts.push(Action::NudgePlayhead(-0.1));
                 } else if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
                     acts.push(Action::NudgePlayhead(-1.0));
                 }
-                if i.consume_key(Modifiers::SHIFT, Key::ArrowRight) {
+                if i.consume_key(Modifiers::ALT, Key::ArrowRight) {
+                    acts.push(Action::JumpNextMarker);
+                } else if i.consume_key(Modifiers::SHIFT, Key::ArrowRight) {
                     acts.push(Action::NudgePlayhead(0.1));
                 } else if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
                     acts.push(Action::NudgePlayhead(1.0));
