@@ -1,0 +1,135 @@
+# Builds the Windows, macOS, and Linux installers, and verifies each with --self-check.
+name: Installers
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Which system to build
+        type: choice
+        default: all
+        options: [all, windows, macos, linux]
+
+concurrency:
+  group: installers-${{ github.ref }}-${{ inputs.only }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.event_name == 'push' || inputs.only == 'all' || inputs.only == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - run: cargo build --release -p thrum
+      - name: Stage Thrum folder
+        shell: pwsh
+        run: |
+          $out = "dist\Thrum"
+          New-Item -ItemType Directory -Force "$out\licenses" | Out-Null
+          Copy-Item target\release\thrum.exe $out
+          Copy-Item LICENSE "$out\licenses\Thrum-MIT.txt"
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & $iscc "/DVersion=$version" packaging\windows\thrum.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist\Thrum -DestinationPath "dist\Thrum-$version-windows-portable.zip"
+      - name: Install and run self-check
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\*-windows-setup.exe).FullName
+          $target = "$env:RUNNER_TEMP\installed"
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$target" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer failed: $($p.ExitCode)" }
+          $report = "$env:RUNNER_TEMP\check.txt"
+          $p = Start-Process "$target\thrum.exe" -ArgumentList '--self-check', $report -Wait -PassThru
+          Get-Content $report
+          if ($p.ExitCode -ne 0) { throw "self-check failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Thrum-windows
+          path: |
+            dist/*-windows-setup.exe
+            dist/*-windows-portable.zip
+
+  macos:
+    if: github.event_name == 'push' || inputs.only == 'all' || inputs.only == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: cargo test --workspace
+      - run: ./packaging/macos/build.sh
+      - name: Verify both architectures
+        run: |
+          for arch in arm64 x86_64; do
+            echo "as $arch:"
+            arch -$arch dist/Thrum.app/Contents/MacOS/thrum --self-check
+          done
+          codesign --verify --deep --strict dist/Thrum.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Thrum-macos
+          path: dist/*.dmg
+
+  intel:
+    needs: macos
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Thrum-macos
+      - run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/disk ./*.dmg
+          cp -R /tmp/disk/Thrum.app .
+          hdiutil detach /tmp/disk
+          lipo -archs Thrum.app/Contents/MacOS/thrum
+          Thrum.app/Contents/MacOS/thrum --self-check
+
+  linux:
+    if: github.event_name == 'push' || inputs.only == 'all' || inputs.only == 'linux'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev ffmpeg
+      - run: cargo test --workspace
+      - run: ./build-deb.sh
+      - run: sudo apt-get install -y ./dist/*.deb && thrum --self-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Thrum-linux
+          path: dist/*.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos, intel, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Thrum-{windows,macos,linux}
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l files
+          test "$(ls files/*.deb files/*.dmg files/*-windows-setup.exe files/*-windows-portable.zip | wc -l)" -eq 4
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --latest \
+            --title "Thrum ${GITHUB_REF_NAME#v}" --notes-file RELEASE-NOTES.md

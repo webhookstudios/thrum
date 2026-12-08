@@ -1,0 +1,6 @@
+/target
+/dist
+*.deb
+Cargo.lock
+/.devshim
+/packaging/icon-options

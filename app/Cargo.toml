@@ -1,0 +1,25 @@
+[package]
+name = "thrum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Record, clean up, and edit sound for Windows, Mac, and Linux"
+
+[dependencies]
+thrum-core = { path = "../crates/thrum-core" }
+thrum-audio = { path = "../crates/thrum-audio" }
+sedge-kit = { path = "../crates/sedge-kit" }
+egui.workspace = true
+eframe.workspace = true
+winit.workspace = true
+serde_json.workspace = true
+rfd.workspace = true
+open.workspace = true
+image.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+wayland-client = { version = "0.31", features = ["system"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

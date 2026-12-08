@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Thrum
+GenericName=Audio Studio
+Comment=Record, clean up, and edit sound
+Exec=thrum %F
+Icon=io.github.webhookstudios.Thrum
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.webhookstudios.Thrum
+Categories=AudioVideo;Audio;Recorder;AudioVideoEditing;
+Keywords=sedge;audio;sound;record;voice;podcast;waveform;noise;edit;wav;mp3;flac;
+MimeType=application/x-thrum;audio/wav;audio/x-wav;audio/mpeg;audio/flac;audio/ogg;audio/mp4;

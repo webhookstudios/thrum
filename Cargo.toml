@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/sedge-kit", "crates/thrum-core", "crates/thrum-audio", "app", "tools/render-icon"]
+default-members = ["crates/sedge-kit", "crates/thrum-core", "crates/thrum-audio", "app"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+egui = "0.38"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+egui-phosphor = "0.15"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland-csd-adwaita"] }
+cpal = "0.18"
+symphonia = { version = "0.6", features = ["mp3", "aac", "isomp4", "ogg", "vorbis", "flac", "wav", "pcm", "adpcm"] }
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "3", default-features = false, features = ["deflate"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+dirs = "7"
+open = "5"
+resvg = "0.45"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2
