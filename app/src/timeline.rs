@@ -8,7 +8,7 @@ use sedge_kit::{self as kit, icons};
 use thrum_audio::dsp::compute_spectrogram;
 use thrum_core::edit::{trim_clip_left, trim_clip_right};
 use thrum_core::model::{
-    AutomationPoint, Clip, FadeCurve, HumFilter, TimeSelection, format_time,
+    AutomationPoint, Clip, FadeCurve, HumFilter, PeakBin, TimeSelection, db_to_linear, format_time,
     track_crossfade_overlaps,
 };
 
@@ -19,6 +19,7 @@ use crate::ui_widgets::{
 
 const HEADER_W: f32 = 240.0;
 const RULER_H: f32 = 30.0;
+const SCROLLBAR_H: f32 = 14.0;
 
 #[derive(Default)]
 pub struct TimelineInteraction {
@@ -31,6 +32,7 @@ pub struct TimelineInteraction {
     context_secs: f64,
     context_clip_id: Option<u64>,
     context_gain_db: f32,
+    hscroll_drag_offset: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -169,8 +171,13 @@ pub fn show_timeline(ui: &mut Ui, studio: &mut Studio, interact: &mut TimelineIn
         && pos.x >= lanes_x
         && full_rect.contains(pos)
     {
-        let (scroll_delta, ctrl) =
-            ctx.input(|i| (i.smooth_scroll_delta, i.modifiers.ctrl || i.modifiers.mac_cmd));
+        let (scroll_delta, ctrl, shift) = ctx.input(|i| {
+            (
+                i.smooth_scroll_delta,
+                i.modifiers.ctrl || i.modifiers.mac_cmd,
+                i.modifiers.shift,
+            )
+        });
         if ctrl && scroll_delta.y.abs() > 0.5 {
             let cursor_t = studio.scroll_secs + ((pos.x - lanes_x) / studio.zoom_pps) as f64;
             let factor = (1.0 + scroll_delta.y * 0.003).clamp(0.75, 1.35);
@@ -181,6 +188,9 @@ pub fn show_timeline(ui: &mut Ui, studio: &mut Studio, interact: &mut TimelineIn
         } else if scroll_delta.x.abs() > 0.5 {
             studio.scroll_secs =
                 (studio.scroll_secs - (scroll_delta.x / studio.zoom_pps) as f64).max(0.0);
+        } else if shift && scroll_delta.y.abs() > 0.5 {
+            studio.scroll_secs =
+                (studio.scroll_secs - (scroll_delta.y / studio.zoom_pps) as f64).max(0.0);
         }
     }
 
@@ -211,10 +221,11 @@ pub fn show_timeline(ui: &mut Ui, studio: &mut Studio, interact: &mut TimelineIn
 
     let tick_step = draw_ruler(ui, studio, interact, ruler_rect);
 
-    // Scrollable track list
+    // Scrollable track list above the horizontal scrollbar strip
+    let content_bottom = (full_rect.bottom() - SCROLLBAR_H).max(ruler_row.bottom() + 20.0);
     let tracks_area = Rect::from_min_max(
         Pos2::new(full_rect.left(), ruler_row.bottom()),
-        full_rect.max,
+        Pos2::new(full_rect.right(), content_bottom),
     );
     let track_ids: Vec<u64> = studio.project.tracks.iter().map(|t| t.id).collect();
     let track_count = track_ids.len();
@@ -267,7 +278,7 @@ pub fn show_timeline(ui: &mut Ui, studio: &mut Studio, interact: &mut TimelineIn
         let mx = lanes_x + ((m.time_secs - studio.scroll_secs) as f32) * studio.zoom_pps;
         if mx >= lanes_x && mx <= full_rect.right() {
             ui.painter().line_segment(
-                [Pos2::new(mx, ruler_rect.bottom()), Pos2::new(mx, full_rect.bottom())],
+                [Pos2::new(mx, ruler_rect.bottom()), Pos2::new(mx, content_bottom)],
                 Stroke::new(1.0, marker_guide_col),
             );
         }
@@ -282,7 +293,7 @@ pub fn show_timeline(ui: &mut Ui, studio: &mut Studio, interact: &mut TimelineIn
             p.accent
         };
         ui.painter().line_segment(
-            [Pos2::new(ph_x, ruler_rect.top() + 8.0), Pos2::new(ph_x, full_rect.bottom())],
+            [Pos2::new(ph_x, ruler_rect.top() + 8.0), Pos2::new(ph_x, content_bottom)],
             Stroke::new(1.6, ph_col),
         );
         let cap = vec![
@@ -296,26 +307,113 @@ pub fn show_timeline(ui: &mut Ui, studio: &mut Studio, interact: &mut TimelineIn
             .add(egui::Shape::convex_polygon(cap, ph_col, Stroke::NONE));
     }
 
-    // Subtle bottom horizontal scroll indicator when zoomed in
-    let total_dur = studio.project.duration_secs().max(12.0) + 4.0;
+    // Bottom horizontal scrollbar strip
+    let sb_header_rect = Rect::from_min_max(
+        Pos2::new(full_rect.left(), content_bottom),
+        Pos2::new(lanes_x, full_rect.bottom()),
+    );
+    ui.painter().rect_filled(sb_header_rect, 0.0, p.sidebar_bg);
+    ui.painter().line_segment(
+        [sb_header_rect.right_top(), sb_header_rect.right_bottom()],
+        Stroke::new(1.0, p.line),
+    );
+    ui.painter().line_segment(
+        [sb_header_rect.left_top(), sb_header_rect.right_top()],
+        Stroke::new(1.0, p.line),
+    );
+
+    let sb_strip = Rect::from_min_max(Pos2::new(lanes_x, content_bottom), full_rect.max);
+    ui.painter().rect_filled(sb_strip, 0.0, p.view_bg);
+    ui.painter().line_segment(
+        [sb_strip.left_top(), sb_strip.right_top()],
+        Stroke::new(1.0, p.line),
+    );
+
+    let rec_end = if studio.snap.recording {
+        studio.rec_start_secs + studio.snap.live_rec_duration
+    } else {
+        0.0
+    };
     let visible_dur = (lanes_w / studio.zoom_pps) as f64;
-    if total_dur > visible_dur {
-        let bar_rect = Rect::from_min_max(
-            Pos2::new(lanes_x + 8.0, full_rect.bottom() - 8.0),
-            Pos2::new(full_rect.right() - 8.0, full_rect.bottom() - 3.0),
-        );
-        let frac_w = (visible_dur / total_dur).clamp(0.08, 1.0) as f32;
-        let frac_x = (studio.scroll_secs / total_dur).clamp(0.0, 1.0 - frac_w as f64) as f32;
-        ui.painter().rect_filled(
-            bar_rect,
-            CornerRadius::same(3),
-            kit::mix(p.line, p.view_bg, 0.55),
-        );
+    let base_dur = studio
+        .project
+        .duration_secs()
+        .max(rec_end)
+        .max(studio.snap.playhead_secs)
+        .max(12.0)
+        + (visible_dur * 0.15).max(4.0);
+    let content_dur = if interact.hscroll_drag_offset.is_some() {
+        base_dur.max(visible_dur)
+    } else {
+        base_dur.max(studio.scroll_secs + visible_dur)
+    };
+    let max_scroll = (content_dur - visible_dur).max(0.0);
+
+    let bar_rect = Rect::from_min_max(
+        Pos2::new(sb_strip.left() + 6.0, sb_strip.top() + 3.0),
+        Pos2::new(sb_strip.right() - 6.0, sb_strip.bottom() - 3.0),
+    );
+    ui.painter().rect_filled(
+        bar_rect,
+        CornerRadius::same(4),
+        kit::mix(p.view_bg, p.line, 0.5),
+    );
+
+    if max_scroll > 0.01 && bar_rect.width() > 24.0 {
+        let thumb_w =
+            (bar_rect.width() * (visible_dur / content_dur) as f32).clamp(32.0, bar_rect.width());
+        let travel = (bar_rect.width() - thumb_w).max(1.0);
+        let frac_x = (studio.scroll_secs / max_scroll).clamp(0.0, 1.0) as f32;
+        let thumb_x = bar_rect.left() + travel * frac_x;
         let thumb = Rect::from_min_size(
-            Pos2::new(bar_rect.left() + bar_rect.width() * frac_x, bar_rect.top()),
-            Vec2::new(bar_rect.width() * frac_w, bar_rect.height()),
+            Pos2::new(thumb_x, bar_rect.top()),
+            Vec2::new(thumb_w, bar_rect.height()),
         );
-        ui.painter().rect_filled(thumb, CornerRadius::same(3), p.muted);
+
+        let sb_resp = ui.interact(
+            bar_rect.expand2(Vec2::new(0.0, 3.0)),
+            egui::Id::unique("timeline-hscroll"),
+            Sense::click_and_drag(),
+        );
+        if (sb_resp.drag_started() || sb_resp.clicked())
+            && let Some(pos) = sb_resp.interact_pointer_pos()
+        {
+            if thumb.expand(3.0).contains(pos) {
+                interact.hscroll_drag_offset = Some(pos.x - thumb.left());
+            } else {
+                let new_left = (pos.x - thumb_w * 0.5 - bar_rect.left()).clamp(0.0, travel);
+                studio.scroll_secs = (new_left as f64 / travel as f64) * max_scroll;
+                interact.hscroll_drag_offset = Some(thumb_w * 0.5);
+            }
+        }
+        if sb_resp.dragged()
+            && let (Some(pos), Some(off)) =
+                (sb_resp.interact_pointer_pos(), interact.hscroll_drag_offset)
+        {
+            let new_left = (pos.x - off - bar_rect.left()).clamp(0.0, travel);
+            studio.scroll_secs = (new_left as f64 / travel as f64) * max_scroll;
+        }
+        if !sb_resp.dragged() && !ctx.input(|i| i.pointer.primary_down()) {
+            interact.hscroll_drag_offset = None;
+        }
+
+        let dragging_sb = interact.hscroll_drag_offset.is_some();
+        if dragging_sb {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+        } else if sb_resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::Grab);
+        }
+        let thumb_col = if dragging_sb {
+            p.accent
+        } else if sb_resp.hovered() {
+            p.fg
+        } else {
+            p.muted
+        };
+        ui.painter()
+            .rect_filled(thumb, CornerRadius::same(4), thumb_col);
+    } else {
+        interact.hscroll_drag_offset = None;
     }
 
     if !ctx.input(|i| i.pointer.primary_down()) {
@@ -631,6 +729,7 @@ fn draw_track_header(
     let renaming = studio.renaming_track_id == Some(tid);
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(controls_rect), |ui| {
+        ui.set_clip_rect(controls_rect);
         ui.spacing_mut().item_spacing.y = 5.0;
         let Some(track) = studio.project.track_mut(tid) else {
             return;
@@ -707,7 +806,39 @@ fn draw_track_header(
             track.collapsed = !track.collapsed;
         }
 
-        // Row 2: M / S / R toggles + subtle active effect badges
+        let active_fx = !track.fx.bypass_all;
+        let badges = [
+            (
+                "VOX",
+                active_fx
+                    && (track.fx.voice_tone_enabled
+                        || track.fx.deess_enabled
+                        || track.fx.gate_enabled
+                        || track.fx.leveler_enabled),
+            ),
+            ("NR", active_fx && track.fx.noise_enabled),
+            ("EQ", active_fx && track.fx.eq_enabled),
+            (
+                "FX",
+                active_fx
+                    && (track.fx.echo_enabled
+                        || track.fx.reverb_enabled
+                        || track.fx.hpf_enabled
+                        || track.fx.hum_filter != HumFilter::Off),
+            ),
+        ];
+        let active_count = badges.iter().filter(|(_, on)| *on).count();
+        let draw_badge = |ui: &mut Ui, tag: &str| {
+            egui::Frame::new()
+                .fill(kit::mix(p.card_bg, p.accent_bg, if p.dark { 0.25 } else { 0.16 }))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(5, 1))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(tag).size(9.5).strong().color(p.accent));
+                });
+        };
+
+        // Row 2: M / S / R toggles (+ compact summary badge only when collapsed)
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if pill_toggle(ui, "M", track.mute, Color32::from_rgb(0xC9, 0x8B, 0x2E), "Mute track").clicked() {
@@ -724,39 +855,14 @@ fn draw_track_header(
                 track.armed = !track.armed;
                 studio.dirty = true;
             }
-
-            ui.add_space(4.0);
-            let active_fx = !track.fx.bypass_all;
-            let badges = [
-                (
-                    "VOX",
-                    active_fx
-                        && (track.fx.voice_tone_enabled
-                            || track.fx.deess_enabled
-                            || track.fx.gate_enabled
-                            || track.fx.leveler_enabled),
-                ),
-                ("NR", active_fx && track.fx.noise_enabled),
-                ("EQ", active_fx && track.fx.eq_enabled),
-                (
-                    "FX",
-                    active_fx
-                        && (track.fx.echo_enabled
-                            || track.fx.reverb_enabled
-                            || track.fx.hpf_enabled
-                            || track.fx.hum_filter != HumFilter::Off),
-                ),
-            ];
-            for (tag, on) in badges {
-                if on {
-                    egui::Frame::new()
-                        .fill(kit::mix(p.card_bg, p.accent_bg, if p.dark { 0.25 } else { 0.16 }))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(egui::Margin::symmetric(4, 1))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(tag).size(9.5).strong().color(p.accent));
-                        });
-                }
+            if track.collapsed && active_count > 0 {
+                ui.add_space(4.0);
+                let summary = if active_count == 1 {
+                    "FX".to_string()
+                } else {
+                    format!("FX·{active_count}")
+                };
+                draw_badge(ui, &summary);
             }
         });
 
@@ -808,6 +914,17 @@ fn draw_track_header(
                 };
                 ui.label(RichText::new(pan_txt).monospace().size(10.5).color(p.muted));
             });
+
+            if active_count > 0 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (tag, on) in badges {
+                        if on {
+                            draw_badge(ui, tag);
+                        }
+                    }
+                });
+            }
         }
     });
 }
@@ -917,9 +1034,20 @@ fn draw_track_lane(
         );
         let wave_vis = wave_rect.intersect(rect);
         if let Some(asset) = studio.assets.get(clip.asset_id) {
+            let track_gain = db_to_linear(track.gain_db);
             match studio.view_mode {
                 ViewMode::Waveform => {
-                    draw_clip_waveform(ui, clip, asset, wave_rect, wave_vis, accent_col, p.dark);
+                    draw_clip_waveform(
+                        ui,
+                        clip,
+                        asset,
+                        wave_rect,
+                        wave_vis,
+                        accent_col,
+                        p.dark,
+                        track_gain,
+                        studio.waveform_zoom,
+                    );
                 }
                 ViewMode::Spectrogram => {
                     draw_clip_spectrogram(
@@ -1006,25 +1134,46 @@ fn draw_track_lane(
         let x1 = rect.left() + ((studio.rec_start_secs + dur - studio.scroll_secs) as f32) * studio.zoom_pps;
         let rec_rect = Rect::from_min_max(
             Pos2::new(x0.max(rect.left()), rect.top() + 5.0),
-            Pos2::new(x1.min(rect.right()).max(x0 + 8.0), rect.bottom() - 5.0),
+            Pos2::new(x1.min(rect.right()).max(x0.max(rect.left()) + 8.0), rect.bottom() - 5.0),
         );
         let red = Color32::from_rgb(0xD9, 0x45, 0x45);
-        ui.painter().rect_filled(rec_rect, CornerRadius::same(10), kit::mix(p.card_bg, red, 0.22));
-        ui.painter().rect_stroke(rec_rect, CornerRadius::same(10), Stroke::new(1.5, red), egui::StrokeKind::Inside);
+        let full_w = (x1 - x0).max(1.0);
+        ui.painter()
+            .rect_filled(rec_rect, CornerRadius::same(10), kit::mix(p.card_bg, red, 0.22));
+        ui.painter()
+            .rect_stroke(rec_rect, CornerRadius::same(10), Stroke::new(1.5, red), egui::StrokeKind::Inside);
         let peaks = &studio.snap.live_rec_peaks;
         if !peaks.is_empty() && rec_rect.width() > 4.0 {
             let cy = rec_rect.center().y;
-            let hh = rec_rect.height() * 0.42;
+            let hh = rec_rect.height() * 0.44;
             let cols = (rec_rect.width() as usize).max(1);
             for c in 0..cols {
-                let idx = (c * peaks.len()) / cols;
-                let pk = peaks[idx].clamp(0.02, 1.0) * hh;
                 let x = rec_rect.left() + c as f32;
-                ui.painter().line_segment(
-                    [Pos2::new(x, cy - pk), Pos2::new(x, cy + pk)],
-                    Stroke::new(1.0, red),
-                );
+                let frac0 = ((x - x0) / full_w).clamp(0.0, 0.9999);
+                let frac1 = ((x + 1.0 - x0) / full_w).clamp(frac0, 1.0);
+                let p0 = ((frac0 * peaks.len() as f32).floor() as usize).min(peaks.len() - 1);
+                let p1 = ((frac1 * peaks.len() as f32).ceil() as usize).clamp(p0 + 1, peaks.len());
+                let raw_pk = peaks[p0..p1].iter().copied().fold(0.0f32, f32::max);
+                let disp = wave_display_amp(raw_pk, studio.waveform_zoom);
+                if disp > 0.0 {
+                    let pk = (disp * hh).max(1.5);
+                    ui.painter().line_segment(
+                        [Pos2::new(x, cy - pk), Pos2::new(x, cy + pk)],
+                        Stroke::new(1.0, red),
+                    );
+                }
             }
+        }
+        if studio.snap.recording_paused && rec_rect.width() > 54.0 {
+            let badge = Rect::from_min_size(rec_rect.min + Vec2::new(6.0, 5.0), Vec2::new(50.0, 16.0));
+            ui.painter().rect_filled(badge, CornerRadius::same(4), red);
+            ui.painter().text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                "PAUSED",
+                FontId::proportional(9.5),
+                Color32::WHITE,
+            );
         }
     }
 
@@ -1592,6 +1741,16 @@ fn snap_time(
     candidate
 }
 
+fn wave_display_amp(v: f32, wave_zoom: f32) -> f32 {
+    let a = (v.abs() * wave_zoom).clamp(0.0, 1.0);
+    if a < 5e-4 {
+        0.0
+    } else {
+        a.powf(0.55)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_clip_waveform(
     ui: &mut Ui,
     clip: &thrum_core::model::Clip,
@@ -1600,29 +1759,42 @@ fn draw_clip_waveform(
     vis_rect: Rect,
     color: Color32,
     dark: bool,
+    track_gain: f32,
+    wave_zoom: f32,
 ) {
     if vis_rect.width() < 2.0 || vis_rect.height() < 8.0 || clip.duration_secs <= 0.001 {
         return;
     }
     let painter = ui.painter().with_clip_rect(vis_rect);
     let cy = wave_rect.center().y;
-    let hh = wave_rect.height() * 0.45;
+    let hh = wave_rect.height() * 0.47;
     let frames = asset.frames();
     if frames == 0 {
         return;
     }
 
+    let baseline_col = Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        if dark { 55 } else { 45 },
+    );
+    painter.line_segment(
+        [Pos2::new(vis_rect.left(), cy), Pos2::new(vis_rect.right(), cy)],
+        Stroke::new(1.0, baseline_col),
+    );
+
     let peak_fill = Color32::from_rgba_unmultiplied(
         color.r(),
         color.g(),
         color.b(),
-        if dark { 120 } else { 105 },
+        if dark { 200 } else { 180 },
     );
     let rms_fill = Color32::from_rgba_unmultiplied(
         color.r(),
         color.g(),
         color.b(),
-        if dark { 225 } else { 205 },
+        if dark { 250 } else { 235 },
     );
 
     let px_start = (vis_rect.left() - wave_rect.left()).max(0.0).floor() as usize;
@@ -1636,19 +1808,52 @@ fn draw_clip_waveform(
             .min(frames - 1);
         let f1 = (((clip.source_offset_secs + t1) * asset.sample_rate as f64).ceil() as usize)
             .clamp(f0 + 1, frames);
-        let bin = asset.peaks.query_range(f0, f1);
-        let env = clip.envelope_at(0.5 * (t0 + t1));
+        let bin = if f1 - f0 < 128 {
+            let mut min_v = 0.0f32;
+            let mut max_v = 0.0f32;
+            let mut sum_sq = 0.0f32;
+            let mut first = true;
+            for f in f0..f1 {
+                let l = asset.samples[f * 2];
+                let r = asset.samples[f * 2 + 1];
+                let f_min = l.min(r);
+                let f_max = l.max(r);
+                if first {
+                    min_v = f_min;
+                    max_v = f_max;
+                    first = false;
+                } else {
+                    min_v = min_v.min(f_min);
+                    max_v = max_v.max(f_max);
+                }
+                sum_sq += 0.5 * (l * l + r * r);
+            }
+            PeakBin {
+                min: min_v,
+                max: max_v,
+                rms: (sum_sq / (f1 - f0).max(1) as f32).sqrt(),
+            }
+        } else {
+            asset.peaks.query_range(f0, f1)
+        };
+        let gain = (clip.envelope_at(0.5 * (t0 + t1)) * track_gain).clamp(0.0, 4.0);
+        let pos_a = wave_display_amp(bin.max.max(0.0) * gain, wave_zoom);
+        let neg_a = wave_display_amp((-bin.min).max(0.0) * gain, wave_zoom);
+        let any_a = wave_display_amp(bin.max.abs().max(bin.min.abs()) * gain, wave_zoom);
 
         let x = wave_rect.left() + px as f32 + 0.5;
-        let y_top = cy - (bin.max * env).clamp(-1.0, 1.0) * hh;
-        let y_bot = cy - (bin.min * env).clamp(-1.0, 1.0) * hh;
-        painter.line_segment(
-            [Pos2::new(x, y_top), Pos2::new(x, y_bot)],
-            Stroke::new(1.0, peak_fill),
-        );
+        if any_a > 0.0 {
+            let top_h = (pos_a * hh).max(1.5);
+            let bot_h = (neg_a * hh).max(1.5);
+            painter.line_segment(
+                [Pos2::new(x, cy - top_h), Pos2::new(x, cy + bot_h)],
+                Stroke::new(1.0, peak_fill),
+            );
+        }
 
-        let r_h = (bin.rms * env).clamp(0.0, 1.0) * hh;
-        if r_h >= 0.7 {
+        let rms_a = wave_display_amp(bin.rms * gain, wave_zoom);
+        if rms_a > 0.0 {
+            let r_h = (rms_a * hh).max(1.0);
             painter.line_segment(
                 [Pos2::new(x, cy - r_h), Pos2::new(x, cy + r_h)],
                 Stroke::new(1.0, rms_fill),
@@ -1804,8 +2009,9 @@ fn draw_clip_automation(
     let line_col = if has_pts {
         gold
     } else {
-        Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 120)
+        Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 48)
     };
+    let line_w = if has_pts { 1.6 } else { 1.0 };
     let mut poly = Vec::new();
     let x0 = lane_rect.left() + ((clip.start_secs - scroll_secs) as f32) * zoom_pps;
     let x1 = lane_rect.left() + ((clip.end_secs() - scroll_secs) as f32) * zoom_pps;
@@ -1828,7 +2034,7 @@ fn draw_clip_automation(
     let vis = wave_rect.intersect(lane_rect);
     ui.painter()
         .with_clip_rect(vis)
-        .add(egui::Shape::line(poly, Stroke::new(1.6, line_col)));
+        .add(egui::Shape::line(poly, Stroke::new(line_w, line_col)));
 
     for pt in &clip.automation {
         let px = x0 + (pt.time_secs as f32) * zoom_pps;

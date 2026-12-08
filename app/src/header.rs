@@ -162,8 +162,9 @@ pub fn show_header(ui: &mut Ui, studio: &mut Studio) {
                 studio.actions.push(Action::Stop);
             }
 
-            // Record button + hover-to-select microphone menu
+            // Record / Pause-Resume Recording button + hover menus
             let rec_active = studio.snap.recording;
+            let rec_paused = studio.snap.recording_paused;
             let has_in = studio.engine.has_input();
             let (rec_rect, rec_resp) = ui.allocate_exact_size(
                 Vec2::splat(30.0),
@@ -175,27 +176,60 @@ pub fn show_header(ui: &mut Ui, studio: &mut Studio) {
             );
             if ui.is_rect_visible(rec_rect) {
                 let red = Color32::from_rgb(0xD9, 0x45, 0x45);
+                let c = rec_rect.center();
                 if rec_active {
-                    ui.painter().circle_filled(rec_rect.center(), 14.0, red);
-                } else if (rec_resp.hovered() || studio.mic_menu_open) && has_in {
-                    ui.painter().circle_filled(rec_rect.center(), 14.0, p.hover);
-                }
-                let dot_col = if !has_in && !rec_active {
-                    p.muted
-                } else if rec_active {
-                    Color32::WHITE
+                    if rec_paused {
+                        ui.painter()
+                            .circle_filled(c, 13.5, kit::mix(red, p.header_bg, 0.30));
+                        ui.painter().circle_stroke(c, 13.5, Stroke::new(2.0, red));
+                        let tri = vec![
+                            Pos2::new(c.x - 3.5, c.y - 5.5),
+                            Pos2::new(c.x + 5.5, c.y),
+                            Pos2::new(c.x - 3.5, c.y + 5.5),
+                        ];
+                        ui.painter()
+                            .add(egui::Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
+                    } else {
+                        ui.painter().circle_filled(c, 14.0, red);
+                        let bar_l =
+                            Rect::from_min_size(Pos2::new(c.x - 4.4, c.y - 5.5), Vec2::new(3.2, 11.0));
+                        let bar_r =
+                            Rect::from_min_size(Pos2::new(c.x + 1.2, c.y - 5.5), Vec2::new(3.2, 11.0));
+                        ui.painter()
+                            .rect_filled(bar_l, CornerRadius::same(1), Color32::WHITE);
+                        ui.painter()
+                            .rect_filled(bar_r, CornerRadius::same(1), Color32::WHITE);
+                    }
                 } else {
-                    red
-                };
-                ui.painter().circle_filled(rec_rect.center(), 6.0, dot_col);
+                    if (rec_resp.hovered() || studio.mic_menu_open) && has_in {
+                        ui.painter().circle_filled(c, 14.0, p.hover);
+                    }
+                    let dot_col = if !has_in { p.muted } else { red };
+                    ui.painter().circle_filled(c, 6.0, dot_col);
+                }
             }
             if rec_active {
                 studio.mic_menu_open = false;
                 studio.mic_menu_close_at = None;
-                if rec_resp.on_hover_text("Stop recording (R)").clicked() {
+                let tip = if rec_paused {
+                    "Resume recording (R) — hover for Stop"
+                } else {
+                    "Pause recording (R) — hover for Stop"
+                };
+                let rec_resp = rec_resp.on_hover_text(tip);
+                if rec_resp.hovered() {
+                    studio.rec_stop_menu_close_at = None;
+                    studio.rec_stop_menu_open = true;
+                }
+                if rec_resp.clicked() {
                     studio.actions.push(Action::ToggleRecord);
                 }
+                if studio.rec_stop_menu_open {
+                    show_recording_stop_foldout(ui.ctx(), studio, rec_rect, &p);
+                }
             } else {
+                studio.rec_stop_menu_open = false;
+                studio.rec_stop_menu_close_at = None;
                 if rec_resp.hovered() {
                     studio.mic_menu_close_at = None;
                     if !studio.mic_menu_open {
@@ -520,36 +554,131 @@ fn show_record_mic_hover_menu(
     }
 
     let menu_rect = area_resp.response.rect;
+    update_hover_popover(
+        ctx,
+        rec_rect,
+        menu_rect,
+        &mut studio.mic_menu_open,
+        &mut studio.mic_menu_close_at,
+    );
+}
+
+fn show_recording_stop_foldout(
+    ctx: &egui::Context,
+    studio: &mut Studio,
+    rec_rect: Rect,
+    p: &kit::Palette,
+) {
+    let red = Color32::from_rgb(0xD9, 0x45, 0x45);
+    let anchor = Pos2::new((rec_rect.center().x - 86.0).max(8.0), rec_rect.bottom() + 2.0);
+    let area_resp = egui::Area::new(egui::Id::unique("record-stop-foldout"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.popover_bg)
+                .stroke(Stroke::new(1.0, kit::mix(p.line, red, 0.45)))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(172.0);
+                    ui.horizontal(|ui| {
+                        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        let dot_col = if studio.snap.recording_paused {
+                            Color32::from_rgb(0xE0, 0x9F, 0x3E)
+                        } else {
+                            red
+                        };
+                        ui.painter().circle_filled(dot_r.center(), 3.5, dot_col);
+                        let state = if studio.snap.recording_paused {
+                            "Paused"
+                        } else {
+                            "Recording"
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{state} · {}",
+                                format_time(studio.snap.live_rec_duration)
+                            ))
+                            .small()
+                            .monospace(),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    let stop_btn = egui::Button::new(
+                        RichText::new(format!("{}  Stop recording", icons::STOP))
+                            .strong()
+                            .size(12.5)
+                            .color(Color32::WHITE),
+                    )
+                    .fill(red)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(156.0, 28.0));
+                    if ui.add(stop_btn).clicked() {
+                        studio.actions.push(Action::StopRecord);
+                        studio.rec_stop_menu_open = false;
+                        studio.rec_stop_menu_close_at = None;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Click button above to pause / resume")
+                            .small()
+                            .color(p.muted),
+                    );
+                });
+        });
+
+    if studio.rec_stop_menu_open {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
+    let menu_rect = area_resp.response.rect;
+    update_hover_popover(
+        ctx,
+        rec_rect,
+        menu_rect,
+        &mut studio.rec_stop_menu_open,
+        &mut studio.rec_stop_menu_close_at,
+    );
+}
+
+fn update_hover_popover(
+    ctx: &egui::Context,
+    anchor_rect: Rect,
+    menu_rect: Rect,
+    open: &mut bool,
+    close_at: &mut Option<Instant>,
+) {
     let bridge = Rect::from_min_max(
         Pos2::new(
-            rec_rect.left().min(menu_rect.left()),
-            rec_rect.bottom() - 2.0,
+            anchor_rect.left().min(menu_rect.left()),
+            anchor_rect.bottom() - 2.0,
         ),
         Pos2::new(
-            rec_rect.right().max(menu_rect.right()),
+            anchor_rect.right().max(menu_rect.right()),
             menu_rect.top() + 2.0,
         ),
     );
     let pointer_pos = ctx.input(|i| i.pointer.latest_pos());
     let any_click = ctx.input(|i| i.pointer.any_pressed());
     let over = pointer_pos.is_some_and(|pos| {
-        rec_rect.expand(4.0).contains(pos)
+        anchor_rect.expand(4.0).contains(pos)
             || menu_rect.expand(6.0).contains(pos)
             || bridge.contains(pos)
     });
 
     if any_click && !over {
-        studio.mic_menu_open = false;
-        studio.mic_menu_close_at = None;
+        *open = false;
+        *close_at = None;
     } else if over {
-        studio.mic_menu_close_at = None;
+        *close_at = None;
     } else {
-        let deadline = *studio
-            .mic_menu_close_at
-            .get_or_insert_with(|| Instant::now() + Duration::from_millis(260));
+        let deadline =
+            *close_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(260));
         if Instant::now() >= deadline {
-            studio.mic_menu_open = false;
-            studio.mic_menu_close_at = None;
+            *open = false;
+            *close_at = None;
         } else {
             ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }

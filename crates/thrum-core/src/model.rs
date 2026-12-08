@@ -508,7 +508,7 @@ impl Default for Track {
             mute: false,
             solo: false,
             armed: false,
-            height: 112.0,
+            height: 132.0,
             collapsed: false,
             fx: TrackEffects::default(),
             clips: Vec::new(),
@@ -739,16 +739,19 @@ fn build_bins_from_samples(samples: &[f32], block: usize) -> Vec<PeakBin> {
         let mut sum_sq = 0.0f32;
         let mut first = true;
         for f in f0..f1 {
-            let m = 0.5 * (samples[f * 2] + samples[f * 2 + 1]);
+            let l = samples[f * 2];
+            let r = samples[f * 2 + 1];
+            let f_min = l.min(r);
+            let f_max = l.max(r);
             if first {
-                min_v = m;
-                max_v = m;
+                min_v = f_min;
+                max_v = f_max;
                 first = false;
             } else {
-                min_v = min_v.min(m);
-                max_v = max_v.max(m);
+                min_v = min_v.min(f_min);
+                max_v = max_v.max(f_max);
             }
-            sum_sq += m * m;
+            sum_sq += 0.5 * (l * l + r * r);
         }
         let n = (f1 - f0).max(1) as f32;
         out.push(PeakBin {

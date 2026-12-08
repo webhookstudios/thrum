@@ -108,6 +108,7 @@ pub enum Action {
     Stop,
     Rewind,
     ToggleRecord,
+    StopRecord,
     ToggleLoop,
     Seek(f64),
     AddTrack,
@@ -179,7 +180,10 @@ pub struct Studio {
     pub focus_marker_input: bool,
     pub mic_menu_open: bool,
     pub mic_menu_close_at: Option<Instant>,
+    pub rec_stop_menu_open: bool,
+    pub rec_stop_menu_close_at: Option<Instant>,
     pub cached_input_devices: Vec<String>,
+    pub waveform_zoom: f32,
 
     pub selected_track_id: Option<u64>,
     pub selected_clip_id: Option<u64>,
@@ -281,7 +285,10 @@ impl Studio {
             focus_marker_input: false,
             mic_menu_open: false,
             mic_menu_close_at: None,
+            rec_stop_menu_open: false,
+            rec_stop_menu_close_at: None,
             cached_input_devices: Vec::new(),
+            waveform_zoom: 1.0,
             selected_track_id,
             selected_clip_id: None,
             selection: None,
@@ -543,6 +550,9 @@ impl Studio {
         for act in acts {
             match act {
                 Action::GoHome => {
+                    if self.snap.recording {
+                        self.finish_recording();
+                    }
                     self.engine.pause();
                     self.screen = Screen::Home;
                 }
@@ -651,13 +661,13 @@ impl Studio {
                     self.engine.seek_secs(0.0);
                 }
                 Action::ToggleRecord => {
-                    if self.snap.recording {
-                        self.finish_recording();
-                    } else {
+                    if !self.snap.recording {
                         if !self.engine.has_input() {
                             self.toast("No microphone input device is available.", None);
                             continue;
                         }
+                        self.mic_menu_open = false;
+                        self.mic_menu_close_at = None;
                         let tid = self
                             .project
                             .tracks
@@ -677,6 +687,29 @@ impl Studio {
                         } else {
                             self.toast("Could not start microphone recording.", None);
                         }
+                    } else if !self.snap.recording_paused {
+                        self.engine.pause_recording_mic();
+                        if self.snap.playing {
+                            self.engine.pause();
+                        }
+                        self.toast(
+                            "Recording paused — click Pause to resume, or hover to stop",
+                            None,
+                        );
+                    } else {
+                        self.engine.resume_recording_mic();
+                        if self.settings.overdub_monitor {
+                            self.engine.sync_project(&self.project, &self.assets);
+                            self.engine.play();
+                        }
+                        self.toast("Recording resumed", None);
+                    }
+                }
+                Action::StopRecord => {
+                    self.rec_stop_menu_open = false;
+                    self.rec_stop_menu_close_at = None;
+                    if self.snap.recording {
+                        self.finish_recording();
                     }
                 }
                 Action::ToggleLoop => {
@@ -1242,6 +1275,9 @@ impl Studio {
                     self.toast(msg, None);
                 }
                 Action::Quit => {
+                    if self.snap.recording {
+                        self.finish_recording();
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }

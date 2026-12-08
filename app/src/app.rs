@@ -74,9 +74,11 @@ impl ThrumApp {
                 } else if self.studio.editing_marker_id.is_some() {
                     self.studio.editing_marker_id = None;
                     self.studio.focus_marker_input = false;
-                } else if self.studio.mic_menu_open {
+                } else if self.studio.mic_menu_open || self.studio.rec_stop_menu_open {
                     self.studio.mic_menu_open = false;
                     self.studio.mic_menu_close_at = None;
+                    self.studio.rec_stop_menu_open = false;
+                    self.studio.rec_stop_menu_close_at = None;
                 } else {
                     self.studio.selection = None;
                 }
@@ -244,8 +246,13 @@ impl ThrumApp {
                     .and_then(|id| self.studio.project.track(id))
                     .map(|t| t.name.as_str())
                     .unwrap_or("Track");
+                let state_word = if self.studio.snap.recording_paused {
+                    "Recording paused on"
+                } else {
+                    "Recording onto"
+                };
                 format!(
-                    "Recording onto {name} · {}",
+                    "{state_word} {name} · {}",
                     format_time(self.studio.snap.live_rec_duration)
                 )
             } else {
@@ -298,6 +305,46 @@ impl ThrumApp {
                 .clicked()
                 {
                     self.studio.actions.push(Action::ZoomFit);
+                }
+
+                let wz = self.studio.waveform_zoom;
+                let wlabel = if (wz - wz.round()).abs() < 0.05 {
+                    format!("{} {:.0}×", icons::WAVEFORM, wz)
+                } else {
+                    format!("{} {:.1}×", icons::WAVEFORM, wz)
+                };
+                let boosted = (wz - 1.0).abs() > 0.05;
+                let wbtn = egui::Button::new(
+                    RichText::new(wlabel)
+                        .size(11.0)
+                        .color(if boosted { p.accent } else { p.muted }),
+                )
+                .fill(if boosted {
+                    kit::mix(p.card_bg, p.accent_bg, 0.16)
+                } else {
+                    p.card_bg
+                })
+                .stroke(Stroke::new(
+                    1.0,
+                    if boosted { p.accent } else { p.line },
+                ))
+                .corner_radius(CornerRadius::same(6))
+                .min_size(egui::vec2(56.0, 20.0));
+                let wresp = ui
+                    .add(wbtn)
+                    .on_hover_text("Boost waveform height visually (right-click to reset; does not change audio volume)");
+                if wresp.clicked() {
+                    self.studio.waveform_zoom = if wz < 1.3 {
+                        1.5
+                    } else if wz < 1.8 {
+                        2.0
+                    } else if wz < 2.6 {
+                        3.0
+                    } else {
+                        1.0
+                    };
+                } else if wresp.secondary_clicked() {
+                    self.studio.waveform_zoom = 1.0;
                 }
             });
         });

@@ -14,6 +14,7 @@ use crate::render::TimelineRenderer;
 pub struct EngineSnapshot {
     pub playing: bool,
     pub recording: bool,
+    pub recording_paused: bool,
     pub playhead_secs: f64,
     pub master_peaks: [f32; 2],
     pub master_rms_db: f32,
@@ -34,6 +35,7 @@ impl Default for EngineSnapshot {
         Self {
             playing: false,
             recording: false,
+            recording_paused: false,
             playhead_secs: 0.0,
             master_peaks: [0.0; 2],
             master_rms_db: -120.0,
@@ -53,6 +55,7 @@ impl Default for EngineSnapshot {
 
 struct MicState {
     recording: AtomicBool,
+    paused: AtomicBool,
     peak: AtomicU32,
     sample_rate: u32,
     samples: Mutex<Vec<f32>>,
@@ -202,12 +205,22 @@ impl AudioEngine {
         if let Ok(mut pk) = self.mic.live_peaks.lock() {
             pk.clear();
         }
+        self.mic.paused.store(false, Ordering::SeqCst);
         self.mic.recording.store(true, Ordering::SeqCst);
         true
     }
 
+    pub fn pause_recording_mic(&self) {
+        self.mic.paused.store(true, Ordering::SeqCst);
+    }
+
+    pub fn resume_recording_mic(&self) {
+        self.mic.paused.store(false, Ordering::SeqCst);
+    }
+
     pub fn stop_recording_mic(&self, asset_id: u64, take_name: &str) -> Option<AudioAsset> {
         self.mic.recording.store(false, Ordering::SeqCst);
+        self.mic.paused.store(false, Ordering::SeqCst);
         let samples = {
             let mut buf = self.mic.samples.lock().ok()?;
             std::mem::take(&mut *buf)
@@ -228,6 +241,7 @@ impl AudioEngine {
 
     pub fn snapshot(&self) -> EngineSnapshot {
         let recording = self.mic.recording.load(Ordering::Relaxed);
+        let recording_paused = recording && self.mic.paused.load(Ordering::Relaxed);
         let (live_rec_peaks, live_rec_duration) = if recording {
             let peaks = self
                 .mic
@@ -248,6 +262,7 @@ impl AudioEngine {
 
         let mut snap = EngineSnapshot {
             recording,
+            recording_paused,
             mic_peak: f32::from_bits(self.mic.peak.load(Ordering::Relaxed)),
             live_rec_peaks,
             live_rec_duration,
@@ -485,6 +500,7 @@ fn open_best_input_stream(
         };
         let mic = Arc::new(MicState {
             recording: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             peak: AtomicU32::new(0.0f32.to_bits()),
             sample_rate: cfg.sample_rate(),
             samples: Mutex::new(Vec::new()),
@@ -507,6 +523,7 @@ fn open_best_input_stream(
     }
     let mic = Arc::new(MicState {
         recording: AtomicBool::new(false),
+        paused: AtomicBool::new(false),
         peak: AtomicU32::new(0.0f32.to_bits()),
         sample_rate: 48_000,
         samples: Mutex::new(Vec::new()),
@@ -576,7 +593,7 @@ where
         move |data: &[T], _| {
             let frames = data.len() / ch;
             let mut peak = 0.0f32;
-            let rec = mic.recording.load(Ordering::Relaxed);
+            let rec = mic.recording.load(Ordering::Relaxed) && !mic.paused.load(Ordering::Relaxed);
             if rec {
                 if let Ok(mut buf) = mic.samples.try_lock() {
                     buf.reserve(frames * 2);

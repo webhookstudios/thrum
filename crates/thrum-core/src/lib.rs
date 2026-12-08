@@ -223,4 +223,27 @@ mod tests {
         assert!((music_clip.automation_db_at(2.0) - (-12.0)).abs() < 0.2);
         assert!(music_clip.automation_db_at(4.5).abs() < 0.2);
     }
+
+    #[test]
+    fn stereo_peak_pyramid_preserves_single_channel_and_antiphase_peaks() {
+        let mut mono_left = Vec::with_capacity(256 * 2);
+        let mut anti_phase = Vec::with_capacity(256 * 2);
+        for i in 0..256 {
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            mono_left.push(0.5 * sign);
+            mono_left.push(0.0);
+            anti_phase.push(0.5 * sign);
+            anti_phase.push(-0.5 * sign);
+        }
+
+        let left_pyr = PeakPyramid::from_stereo(&mono_left);
+        let left_bin = left_pyr.query_range(0, 256);
+        assert!((left_bin.max - 0.5).abs() < 1e-4);
+        assert!((left_bin.min + 0.5).abs() < 1e-4);
+
+        let anti_pyr = PeakPyramid::from_stereo(&anti_phase);
+        let anti_bin = anti_pyr.query_range(0, 256);
+        assert!((anti_bin.max - 0.5).abs() < 1e-4);
+        assert!((anti_bin.min + 0.5).abs() < 1e-4);
+    }
 }
