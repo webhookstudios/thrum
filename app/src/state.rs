@@ -659,8 +659,20 @@ impl Studio {
                     }
                 }
                 Action::TogglePlay => {
+                    if self.snap.recording && !self.snap.recording_paused {
+                        continue;
+                    }
                     if self.snap.playing {
                         self.engine.pause();
+                    } else if self.snap.recording && self.snap.recording_paused {
+                        self.sync_paused_recording_preview();
+                        let rec_end = self.rec_start_secs + self.snap.live_rec_duration;
+                        if self.snap.playhead_secs >= rec_end - 0.05
+                            || self.snap.playhead_secs < self.rec_start_secs
+                        {
+                            self.engine.seek_secs(self.rec_start_secs);
+                        }
+                        self.engine.play();
                     } else {
                         self.engine.sync_project(&self.project, &self.assets);
                         self.engine.play();
@@ -707,14 +719,18 @@ impl Studio {
                         if self.snap.playing {
                             self.engine.pause();
                         }
+                        self.sync_paused_recording_preview();
                         self.toast(
-                            "Recording paused — click Pause to resume, or hover to stop",
+                            "Recording paused — click Play to listen back, red button to resume, or hover to stop",
                             None,
                         );
                     } else {
+                        self.engine.pause();
+                        self.engine.sync_project(&self.project, &self.assets);
+                        self.engine
+                            .seek_secs(self.rec_start_secs + self.snap.live_rec_duration);
                         self.engine.resume_recording_mic();
                         if self.settings.overdub_monitor {
-                            self.engine.sync_project(&self.project, &self.assets);
                             self.engine.play();
                         }
                         self.toast("Recording resumed", None);
@@ -1513,6 +1529,35 @@ impl Studio {
             self.spectrogram_cache.clear();
             self.engine.sync_project(&self.project, &self.assets);
         }
+    }
+
+    fn sync_paused_recording_preview(&mut self) {
+        let mut preview_proj = self.project.clone();
+        let mut preview_assets = self.assets.clone();
+        if let Some(asset) = self
+            .engine
+            .peek_recording_asset(u64::MAX - 1, "Recording preview")
+        {
+            let asset = asset.resampled(preview_proj.sample_rate);
+            let dur = asset.duration_secs();
+            let asset_id = preview_assets.insert(asset);
+            let tid = self
+                .rec_track_id
+                .or(self.selected_track_id)
+                .or_else(|| preview_proj.tracks.first().map(|t| t.id));
+            if let Some(t) = tid.and_then(|id| preview_proj.track_mut(id)) {
+                t.clips.push(Clip {
+                    id: u64::MAX - 1,
+                    name: "Recording preview".into(),
+                    asset_id,
+                    start_secs: self.rec_start_secs,
+                    source_offset_secs: 0.0,
+                    duration_secs: dur,
+                    ..Default::default()
+                });
+            }
+        }
+        self.engine.sync_project(&preview_proj, &preview_assets);
     }
 
     fn finish_recording(&mut self) {

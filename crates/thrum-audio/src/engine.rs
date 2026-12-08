@@ -239,6 +239,23 @@ impl AudioEngine {
         ))
     }
 
+    /// Snapshot the in-progress recording buffer without stopping or clearing it.
+    pub fn peek_recording_asset(&self, asset_id: u64, take_name: &str) -> Option<AudioAsset> {
+        let samples = {
+            let buf = self.mic.samples.lock().ok()?;
+            if buf.len() < 512 {
+                return None;
+            }
+            buf.clone()
+        };
+        Some(AudioAsset::from_stereo(
+            asset_id,
+            take_name,
+            self.mic.sample_rate,
+            samples,
+        ))
+    }
+
     pub fn snapshot(&self) -> EngineSnapshot {
         let recording = self.mic.recording.load(Ordering::Relaxed);
         let recording_paused = recording && self.mic.paused.load(Ordering::Relaxed);

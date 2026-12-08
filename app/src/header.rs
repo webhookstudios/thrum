@@ -144,27 +144,35 @@ pub fn show_header(ui: &mut Ui, studio: &mut Studio) {
                 studio.actions.push(Action::Rewind);
             }
 
-            let play_icon = if studio.snap.playing {
+            let rec_active = studio.snap.recording;
+            let rec_paused = studio.snap.recording_paused;
+            let rec_capturing = rec_active && !rec_paused;
+            let show_play_pause = studio.snap.playing && !rec_capturing;
+            let play_icon = if show_play_pause {
                 icons::PAUSE
             } else {
                 icons::PLAY
             };
-            let play_tip = if studio.snap.playing {
+            let play_tip = if rec_capturing {
+                "Recording in progress"
+            } else if show_play_pause {
                 "Pause (Space)"
+            } else if rec_paused {
+                "Play back recorded take so far (Space)"
             } else {
                 "Play (Space)"
             };
-            if kit::accent_button(ui, play_icon, play_tip, 32.0).clicked() {
-                studio.actions.push(Action::TogglePlay);
-            }
+            ui.add_enabled_ui(!rec_capturing, |ui| {
+                if kit::accent_button(ui, play_icon, play_tip, 32.0).clicked() {
+                    studio.actions.push(Action::TogglePlay);
+                }
+            });
 
             if kit::icon_button(ui, icons::STOP, "Stop and return to start").clicked() {
                 studio.actions.push(Action::Stop);
             }
 
             // Record / Pause-Resume Recording button + hover menus
-            let rec_active = studio.snap.recording;
-            let rec_paused = studio.snap.recording_paused;
             let has_in = studio.engine.has_input();
             let (rec_rect, rec_resp) = ui.allocate_exact_size(
                 Vec2::splat(30.0),
