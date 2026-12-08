@@ -460,7 +460,7 @@ impl eframe::App for ThrumApp {
 
                 if self.studio.show_inspector {
                     egui::Panel::right("inspector")
-                        .exact_size(324.0)
+                        .exact_size(338.0)
                         .frame(
                             egui::Frame::new()
                                 .fill(p.sidebar_bg)

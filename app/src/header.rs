@@ -746,16 +746,20 @@ fn show_device_menu(button: &egui::Response, studio: &mut Studio) {
 fn show_main_menu(button: &egui::Response, studio: &mut Studio) {
     let in_editor = studio.screen == Screen::Editor;
     egui::Popup::menu(button).show(|ui| {
-        if kit::theme_picker(
-            ui,
-            &mut studio.settings.theme,
-            &mut studio.settings.scheme,
-            &mut studio.settings.accent,
-        )
-        .changed
-        {
-            studio.settings.save(&studio.paths.config);
-        }
+        egui::CollapsingHeader::new(format!("{}  Theme & appearance", icons::PALETTE))
+            .default_open(false)
+            .show(ui, |ui| {
+                if kit::theme_picker(
+                    ui,
+                    &mut studio.settings.theme,
+                    &mut studio.settings.scheme,
+                    &mut studio.settings.accent,
+                )
+                .changed
+                {
+                    studio.settings.save(&studio.paths.config);
+                }
+            });
 
         ui.separator();
         if in_editor {

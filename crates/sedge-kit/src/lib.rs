@@ -216,8 +216,10 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
     style.spacing.interact_size.y = 30.0;
     style.spacing.menu_margin = Margin::same(8);
-    style.spacing.scroll.floating = true;
-    style.spacing.scroll.bar_width = 8.0;
+    style.spacing.scroll.floating = false;
+    style.spacing.scroll.bar_width = 7.0;
+    style.spacing.scroll.bar_inner_margin = 5.0;
+    style.spacing.scroll.bar_outer_margin = 2.0;
     style.interaction.selectable_labels = false;
 
     let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
