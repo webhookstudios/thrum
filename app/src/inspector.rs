@@ -1041,16 +1041,20 @@ fn show_clip_tab(ui: &mut Ui, studio: &mut Studio, p: &kit::Palette) {
                 -18.0..=18.0,
             );
             ui.add_space(4.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button("Apply gain")
-                    .on_disabled_hover_text(tip_need)
-                    .clicked()
-                {
-                    studio.actions.push(Action::ApplyGainDb(studio.amplify_db));
-                }
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .button("Apply gain")
+                        .on_disabled_hover_text(tip_need)
+                        .clicked()
+                    {
+                        studio.actions.push(Action::ApplyGainDb(studio.amplify_db));
+                    }
+                });
             });
 
+            ui.add_space(6.0);
+            ui.separator();
             ui.add_space(6.0);
             labeled_slider(
                 ui,
@@ -1060,16 +1064,18 @@ fn show_clip_tab(ui: &mut Ui, studio: &mut Studio, p: &kit::Palette) {
                 0.5..=2.0,
             );
             ui.add_space(4.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button("Apply speed")
-                    .on_disabled_hover_text(tip_need)
-                    .clicked()
-                {
-                    studio
-                        .actions
-                        .push(Action::ApplySpeedChange(studio.speed_factor));
-                }
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .button("Apply speed")
+                        .on_disabled_hover_text(tip_need)
+                        .clicked()
+                    {
+                        studio
+                            .actions
+                            .push(Action::ApplySpeedChange(studio.speed_factor));
+                    }
+                });
             });
         });
     });

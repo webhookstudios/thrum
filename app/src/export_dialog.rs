@@ -103,19 +103,21 @@ pub fn show_export_dialog(ctx: &egui::Context, studio: &mut Studio) {
             });
 
             ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let can_export = !studio.export_opts.format.needs_ffmpeg() || has_ffmpeg;
-                ui.add_enabled_ui(can_export, |ui| {
-                    if kit::suggested_button(ui, "Export…")
-                        .on_disabled_hover_text("Install FFmpeg or switch format to WAV")
-                        .clicked()
-                    {
-                        studio.actions.push(Action::RunExport);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can_export = !studio.export_opts.format.needs_ffmpeg() || has_ffmpeg;
+                    ui.add_enabled_ui(can_export, |ui| {
+                        if kit::suggested_button(ui, "Export…")
+                            .on_disabled_hover_text("Install FFmpeg or switch format to WAV")
+                            .clicked()
+                        {
+                            studio.actions.push(Action::RunExport);
+                        }
+                    });
+                    if ui.button("Cancel").clicked() {
+                        studio.export_open = false;
                     }
                 });
-                if ui.button("Cancel").clicked() {
-                    studio.export_open = false;
-                }
             });
         });
 
