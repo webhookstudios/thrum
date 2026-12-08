@@ -61,7 +61,7 @@ jobs:
 
   macos:
     if: github.event_name == 'push' || inputs.only == 'all' || inputs.only == 'macos'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -70,32 +70,20 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - run: cargo test --workspace
       - run: ./packaging/macos/build.sh
-      - name: Verify both architectures
+      - name: Verify universal app and DMG
         run: |
-          for arch in arm64 x86_64; do
-            echo "as $arch:"
-            arch -$arch dist/Thrum.app/Contents/MacOS/thrum --self-check
-          done
+          lipo -archs dist/Thrum.app/Contents/MacOS/thrum
+          lipo -archs dist/Thrum.app/Contents/MacOS/thrum | grep -qw arm64
+          lipo -archs dist/Thrum.app/Contents/MacOS/thrum | grep -qw x86_64
           codesign --verify --deep --strict dist/Thrum.app
+          hdiutil attach -nobrowse -mountpoint /tmp/disk dist/*.dmg
+          cp -R /tmp/disk/Thrum.app /tmp/Thrum-check.app
+          hdiutil detach /tmp/disk
+          /tmp/Thrum-check.app/Contents/MacOS/thrum --self-check
       - uses: actions/upload-artifact@v4
         with:
           name: Thrum-macos
           path: dist/*.dmg
-
-  intel:
-    needs: macos
-    runs-on: macos-15-intel
-    timeout-minutes: 20
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Thrum-macos
-      - run: |
-          hdiutil attach -nobrowse -mountpoint /tmp/disk ./*.dmg
-          cp -R /tmp/disk/Thrum.app .
-          hdiutil detach /tmp/disk
-          lipo -archs Thrum.app/Contents/MacOS/thrum
-          Thrum.app/Contents/MacOS/thrum --self-check
 
   linux:
     if: github.event_name == 'push' || inputs.only == 'all' || inputs.only == 'linux'
@@ -115,7 +103,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos, intel, linux]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
