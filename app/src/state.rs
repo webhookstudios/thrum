@@ -28,6 +28,9 @@ use thrum_core::model::{
 };
 use thrum_core::project::{load_thrum, save_thrum};
 use thrum_core::settings::{Paths, Settings};
+
+pub const MIN_ZOOM_PPS: f32 = 0.1;
+pub const MAX_ZOOM_PPS: f32 = 1200.0;
 use thrum_core::templates;
 
 use crate::legal::{Dialog, LegalTab};
@@ -381,7 +384,7 @@ impl Studio {
     pub fn zoom_fit(&mut self) {
         let dur = self.project.duration_secs().max(8.0);
         let avail = (self.timeline_width_px - 40.0).max(240.0);
-        self.zoom_pps = (avail / dur as f32).clamp(14.0, 900.0);
+        self.zoom_pps = (avail / dur as f32).clamp(MIN_ZOOM_PPS, 900.0);
         self.scroll_secs = 0.0;
     }
 
@@ -1217,10 +1220,10 @@ impl Studio {
                     self.engine.sync_project(&self.project, &self.assets);
                 }
                 Action::ZoomIn => {
-                    self.zoom_pps = (self.zoom_pps * 1.35).clamp(12.0, 1200.0);
+                    self.zoom_pps = (self.zoom_pps * 1.35).clamp(MIN_ZOOM_PPS, MAX_ZOOM_PPS);
                 }
                 Action::ZoomOut => {
-                    self.zoom_pps = (self.zoom_pps / 1.35).clamp(12.0, 1200.0);
+                    self.zoom_pps = (self.zoom_pps / 1.35).clamp(MIN_ZOOM_PPS, MAX_ZOOM_PPS);
                 }
                 Action::ZoomFit => self.zoom_fit(),
                 Action::SwitchOutputDevice(dev) => {

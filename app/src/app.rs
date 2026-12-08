@@ -274,7 +274,7 @@ impl ThrumApp {
                 crate::ui_widgets::slim_slider(
                     ui,
                     &mut self.studio.zoom_pps,
-                    14.0..=900.0,
+                    crate::state::MIN_ZOOM_PPS..=crate::state::MAX_ZOOM_PPS,
                     104.0,
                     true,
                     "Timeline zoom (Ctrl+Scroll)",

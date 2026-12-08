@@ -174,7 +174,8 @@ pub fn show_timeline(ui: &mut Ui, studio: &mut Studio, interact: &mut TimelineIn
         if ctrl && scroll_delta.y.abs() > 0.5 {
             let cursor_t = studio.scroll_secs + ((pos.x - lanes_x) / studio.zoom_pps) as f64;
             let factor = (1.0 + scroll_delta.y * 0.003).clamp(0.75, 1.35);
-            studio.zoom_pps = (studio.zoom_pps * factor).clamp(12.0, 1200.0);
+            studio.zoom_pps =
+                (studio.zoom_pps * factor).clamp(crate::state::MIN_ZOOM_PPS, crate::state::MAX_ZOOM_PPS);
             studio.scroll_secs =
                 (cursor_t - ((pos.x - lanes_x) / studio.zoom_pps) as f64).max(0.0);
         } else if scroll_delta.x.abs() > 0.5 {
@@ -353,10 +354,13 @@ fn draw_ruler(
 
     let min_px = 76.0f32;
     let raw_step = min_px / studio.zoom_pps;
-    let step = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0]
-        .into_iter()
-        .find(|&s| s >= raw_step as f64)
-        .unwrap_or(60.0);
+    let step = [
+        0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0,
+        3600.0,
+    ]
+    .into_iter()
+    .find(|&s| s >= raw_step as f64)
+    .unwrap_or_else(|| (raw_step as f64 / 3600.0).ceil().max(1.0) * 3600.0);
 
     let start_t = (studio.scroll_secs / step).floor() * step;
     let end_t = studio.scroll_secs + (rect.width() / studio.zoom_pps) as f64 + step;
@@ -1901,6 +1905,14 @@ fn format_tick(secs: f64) -> String {
             format!("{:.1}s", secs)
         }
     } else {
-        format_time(secs).chars().take(5).collect()
+        let total = secs.round() as u64;
+        let h = total / 3600;
+        let m = (total % 3600) / 60;
+        let s = total % 60;
+        if h > 0 {
+            format!("{h}:{m:02}:{s:02}")
+        } else {
+            format!("{m}:{s:02}")
+        }
     }
 }
