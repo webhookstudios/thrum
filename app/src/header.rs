@@ -453,43 +453,45 @@ fn show_record_mic_hover_menu(
                     ui.add_space(4.0);
 
                     ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                        let cur_in = studio
-                            .snap
-                            .input_device_name
-                            .as_deref()
-                            .unwrap_or("System default");
-                        if ui
-                            .selectable_label(
-                                studio.settings.input_device.is_none(),
-                                "System default",
-                            )
-                            .clicked()
-                        {
-                            studio.actions.push(Action::SwitchInputDevice(None));
-                        }
-                        if studio.cached_input_devices.is_empty() {
-                            ui.label(
-                                RichText::new("No input microphones detected")
-                                    .small()
-                                    .color(p.muted),
-                            );
-                        } else {
-                            let devices = studio.cached_input_devices.clone();
-                            for name in devices {
-                                let explicit =
-                                    studio.settings.input_device.as_deref() == Some(name.as_str());
-                                let active_default =
-                                    studio.settings.input_device.is_none() && cur_in == name;
-                                let label = if active_default {
-                                    format!("{name} (active)")
-                                } else {
-                                    name.clone()
-                                };
-                                if ui.selectable_label(explicit, label).clicked() {
-                                    studio.actions.push(Action::SwitchInputDevice(Some(name)));
+                        ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+                            let cur_in = studio
+                                .snap
+                                .input_device_name
+                                .as_deref()
+                                .unwrap_or("System default");
+                            if ui
+                                .selectable_label(
+                                    studio.settings.input_device.is_none(),
+                                    "System default",
+                                )
+                                .clicked()
+                            {
+                                studio.actions.push(Action::SwitchInputDevice(None));
+                            }
+                            if studio.cached_input_devices.is_empty() {
+                                ui.label(
+                                    RichText::new("No input microphones detected")
+                                        .small()
+                                        .color(p.muted),
+                                );
+                            } else {
+                                let devices = studio.cached_input_devices.clone();
+                                for name in devices {
+                                    let explicit = studio.settings.input_device.as_deref()
+                                        == Some(name.as_str());
+                                    let active_default = studio.settings.input_device.is_none()
+                                        && cur_in == name;
+                                    let label = if active_default {
+                                        format!("{name} (active)")
+                                    } else {
+                                        name.clone()
+                                    };
+                                    if ui.selectable_label(explicit, label).clicked() {
+                                        studio.actions.push(Action::SwitchInputDevice(Some(name)));
+                                    }
                                 }
                             }
-                        }
+                        });
                     });
 
                     ui.separator();

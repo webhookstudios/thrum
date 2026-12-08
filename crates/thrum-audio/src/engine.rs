@@ -1,6 +1,6 @@
 //! Cross-platform `cpal` real-time playback, device switching, and microphone recording engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -77,61 +77,17 @@ impl AudioEngine {
         preferred_in: Option<&str>,
     ) -> Self {
         let host = cpal::default_host();
-        let out_dev = find_output_device(&host, preferred_out).or_else(|| host.default_output_device());
-        let output_device_name = out_dev
-            .as_ref()
-            .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()));
-        let out_cfg = out_dev.as_ref().and_then(|d| d.default_output_config().ok());
-        let (out_rate, out_ch, out_fmt) = match &out_cfg {
-            Some(c) => (c.sample_rate(), c.channels() as usize, Some(c.sample_format())),
-            None => (48_000, 2, None),
-        };
+        let out_candidates = find_output_candidates(&host, preferred_out);
+        let out_rate = out_candidates
+            .iter()
+            .find_map(|d| d.default_output_config().ok().map(|c| c.sample_rate()))
+            .unwrap_or(48_000);
 
         let renderer = Arc::new(Mutex::new(TimelineRenderer::new(out_rate, project, assets)));
-        let mut output_error = None;
-
-        let out_stream = match (out_dev, out_cfg, out_fmt) {
-            (Some(dev), Some(cfg), Some(fmt)) => {
-                let sc: cpal::StreamConfig = cfg.config();
-                let built = match fmt {
-                    cpal::SampleFormat::F32 => build_out::<f32>(&dev, sc, out_ch, renderer.clone()),
-                    cpal::SampleFormat::I16 => build_out::<i16>(&dev, sc, out_ch, renderer.clone()),
-                    cpal::SampleFormat::U16 => build_out::<u16>(&dev, sc, out_ch, renderer.clone()),
-                    cpal::SampleFormat::I32 => build_out::<i32>(&dev, sc, out_ch, renderer.clone()),
-                    other => Err(format!("Unsupported audio output format: {other:?}")),
-                };
-                match built {
-                    Ok(s) => {
-                        let _ = s.play();
-                        Some(s)
-                    }
-                    Err(e) => {
-                        output_error = Some(e);
-                        None
-                    }
-                }
-            }
-            _ => {
-                output_error = Some("No audio output device found.".to_string());
-                None
-            }
-        };
-
-        let in_dev = find_input_device(&host, preferred_in).or_else(|| host.default_input_device());
-        let input_device_name = in_dev
-            .as_ref()
-            .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()));
-        let in_cfg = in_dev.as_ref().and_then(|d| d.default_input_config().ok());
-        let in_rate = in_cfg.as_ref().map(|c| c.sample_rate()).unwrap_or(48_000);
-        let mic = Arc::new(MicState {
-            recording: AtomicBool::new(false),
-            peak: AtomicU32::new(0.0f32.to_bits()),
-            sample_rate: in_rate,
-            samples: Mutex::new(Vec::new()),
-            live_peaks: Mutex::new(Vec::new()),
-        });
-
-        let in_stream = open_input_stream(in_dev, in_cfg, mic.clone());
+        let (out_stream, output_device_name, output_error) =
+            open_best_output_stream(out_candidates, &renderer);
+        let (in_stream, input_device_name, mic) =
+            open_best_input_stream(find_input_candidates(&host, preferred_in));
 
         Self {
             renderer,
@@ -146,73 +102,59 @@ impl AudioEngine {
 
     pub fn list_output_devices() -> Vec<String> {
         let host = cpal::default_host();
-        host.output_devices()
+        let raw: Vec<(String, Option<String>)> = host
+            .output_devices()
             .map(|iter| {
-                iter.filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
-                    .collect()
+                iter.filter_map(|d| {
+                    d.description().ok().map(|desc| {
+                        (
+                            desc.name().to_string(),
+                            desc.driver().map(str::to_string),
+                        )
+                    })
+                })
+                .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        dedup_device_names(raw)
     }
 
     pub fn list_input_devices() -> Vec<String> {
         let host = cpal::default_host();
-        host.input_devices()
+        let raw: Vec<(String, Option<String>)> = host
+            .input_devices()
             .map(|iter| {
-                iter.filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
-                    .collect()
+                iter.filter_map(|d| {
+                    d.description().ok().map(|desc| {
+                        (
+                            desc.name().to_string(),
+                            desc.driver().map(str::to_string),
+                        )
+                    })
+                })
+                .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        dedup_device_names(raw)
     }
 
     pub fn switch_output_device(&mut self, name: Option<&str>) {
         let host = cpal::default_host();
-        let out_dev = find_output_device(&host, name).or_else(|| host.default_output_device());
-        self.output_device_name = out_dev
-            .as_ref()
-            .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()));
-        let out_cfg = out_dev.as_ref().and_then(|d| d.default_output_config().ok());
         self._out_stream = None;
-        self.output_error = None;
-        if let (Some(dev), Some(cfg)) = (out_dev, out_cfg) {
-            let ch = cfg.channels() as usize;
-            let fmt = cfg.sample_format();
-            let sc: cpal::StreamConfig = cfg.config();
-            let built = match fmt {
-                cpal::SampleFormat::F32 => build_out::<f32>(&dev, sc, ch, self.renderer.clone()),
-                cpal::SampleFormat::I16 => build_out::<i16>(&dev, sc, ch, self.renderer.clone()),
-                cpal::SampleFormat::U16 => build_out::<u16>(&dev, sc, ch, self.renderer.clone()),
-                cpal::SampleFormat::I32 => build_out::<i32>(&dev, sc, ch, self.renderer.clone()),
-                other => Err(format!("Unsupported output format: {other:?}")),
-            };
-            match built {
-                Ok(s) => {
-                    let _ = s.play();
-                    self._out_stream = Some(s);
-                }
-                Err(e) => self.output_error = Some(e),
-            }
-        } else {
-            self.output_error = Some("No audio output device found.".to_string());
-        }
+        let (stream, dev_name, err) =
+            open_best_output_stream(find_output_candidates(&host, name), &self.renderer);
+        self._out_stream = stream;
+        self.output_device_name = dev_name;
+        self.output_error = err;
     }
 
     pub fn switch_input_device(&mut self, name: Option<&str>) {
         let host = cpal::default_host();
-        let in_dev = find_input_device(&host, name).or_else(|| host.default_input_device());
-        self.input_device_name = in_dev
-            .as_ref()
-            .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()));
-        let in_cfg = in_dev.as_ref().and_then(|d| d.default_input_config().ok());
-        let in_rate = in_cfg.as_ref().map(|c| c.sample_rate()).unwrap_or(48_000);
         self._in_stream = None;
-        let mic = Arc::new(MicState {
-            recording: AtomicBool::new(false),
-            peak: AtomicU32::new(0.0f32.to_bits()),
-            sample_rate: in_rate,
-            samples: Mutex::new(Vec::new()),
-            live_peaks: Mutex::new(Vec::new()),
-        });
-        self._in_stream = open_input_stream(in_dev, in_cfg, mic.clone());
+        let (stream, dev_name, mic) =
+            open_best_input_stream(find_input_candidates(&host, name));
+        self._in_stream = stream;
+        self.input_device_name = dev_name;
         self.mic = mic;
     }
 
@@ -328,48 +270,249 @@ impl AudioEngine {
     }
 }
 
-fn find_output_device(host: &cpal::Host, name: Option<&str>) -> Option<cpal::Device> {
-    let target = name?;
-    host.output_devices().ok()?.find(|d| {
-        d.description()
-            .ok()
-            .is_some_and(|desc| desc.name() == target)
-    })
-}
-
-fn find_input_device(host: &cpal::Host, name: Option<&str>) -> Option<cpal::Device> {
-    let target = name?;
-    host.input_devices().ok()?.find(|d| {
-        d.description()
-            .ok()
-            .is_some_and(|desc| desc.name() == target)
-    })
-}
-
-fn open_input_stream(
-    in_dev: Option<cpal::Device>,
-    in_cfg: Option<cpal::SupportedStreamConfig>,
-    mic: Arc<MicState>,
-) -> Option<cpal::Stream> {
-    let (Some(dev), Some(cfg)) = (in_dev, in_cfg) else {
-        return None;
+fn is_hidden_alsa_driver(driver: Option<&str>) -> bool {
+    let Some(raw) = driver else {
+        return false;
     };
-    let fmt = cfg.sample_format();
-    let ch = cfg.channels() as usize;
-    let sc: cpal::StreamConfig = cfg.config();
-    let built = match fmt {
-        cpal::SampleFormat::F32 => build_in::<f32>(&dev, sc, ch, mic),
-        cpal::SampleFormat::I16 => build_in::<i16>(&dev, sc, ch, mic),
-        cpal::SampleFormat::U16 => build_in::<u16>(&dev, sc, ch, mic),
-        cpal::SampleFormat::I32 => build_in::<i32>(&dev, sc, ch, mic),
-        _ => return None,
-    };
-    if let Ok(s) = built {
-        let _ = s.play();
-        Some(s)
-    } else {
-        None
+    let d = raw.trim();
+    if matches!(
+        d,
+        "null"
+            | "default"
+            | "pipewire"
+            | "pulse"
+            | "lavrate"
+            | "samplerate"
+            | "speexrate"
+            | "speex"
+            | "upmix"
+            | "vdownmix"
+            | "oss"
+            | "jack"
+    ) {
+        return true;
     }
+    const PREFIXES: &[&str] = &[
+        "usbstream:",
+        "surround",
+        "iec958:",
+        "spdif:",
+        "modem:",
+        "phoneline:",
+        "rear:",
+        "center_lfe:",
+        "side:",
+    ];
+    PREFIXES.iter().any(|prefix| d.starts_with(prefix))
+}
+
+fn alsa_input_rank(driver: Option<&str>) -> u8 {
+    let Some(raw) = driver else {
+        return 0;
+    };
+    let d = raw.trim();
+    if d.starts_with("sysdefault:") {
+        0
+    } else if d.starts_with("plughw:") {
+        1
+    } else if d.starts_with("dsnoop:") {
+        2
+    } else if d.starts_with("front:") {
+        3
+    } else if d.starts_with("hw:") {
+        4
+    } else {
+        5
+    }
+}
+
+fn alsa_output_rank(driver: Option<&str>) -> u8 {
+    let Some(raw) = driver else {
+        return 0;
+    };
+    let d = raw.trim();
+    if d.starts_with("sysdefault:") {
+        0
+    } else if d.starts_with("dmix:") {
+        1
+    } else if d.starts_with("plughw:") {
+        2
+    } else if d.starts_with("front:") || d.starts_with("hdmi:") {
+        3
+    } else if d.starts_with("hw:") {
+        4
+    } else {
+        5
+    }
+}
+
+fn dedup_device_names<I>(items: I) -> Vec<String>
+where
+    I: IntoIterator<Item = (String, Option<String>)>,
+{
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (name, driver) in items {
+        if is_hidden_alsa_driver(driver.as_deref()) {
+            continue;
+        }
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn collect_ranked_candidates<I>(
+    devices: Option<I>,
+    target: Option<&str>,
+    default_dev: Option<cpal::Device>,
+    rank_fn: fn(Option<&str>) -> u8,
+) -> Vec<cpal::Device>
+where
+    I: Iterator<Item = cpal::Device>,
+{
+    let mut ranked = Vec::new();
+    if let (Some(target_name), Some(iter)) = (target, devices) {
+        let mut preferred = Vec::new();
+        let mut hidden_fallback = Vec::new();
+        for dev in iter {
+            let Ok(desc) = dev.description() else {
+                continue;
+            };
+            if desc.name().trim() != target_name.trim() {
+                continue;
+            }
+            let drv = desc.driver().map(str::to_string);
+            let r = rank_fn(drv.as_deref());
+            if is_hidden_alsa_driver(drv.as_deref()) {
+                hidden_fallback.push((r, dev));
+            } else {
+                preferred.push((r, dev));
+            }
+        }
+        if preferred.is_empty() {
+            preferred = hidden_fallback;
+        }
+        preferred.sort_by_key(|(r, _)| *r);
+        ranked.extend(preferred.into_iter().map(|(_, d)| d));
+    }
+    if let Some(def) = default_dev {
+        ranked.push(def);
+    }
+    ranked
+}
+
+fn find_output_candidates(host: &cpal::Host, name: Option<&str>) -> Vec<cpal::Device> {
+    collect_ranked_candidates(
+        host.output_devices().ok(),
+        name,
+        host.default_output_device(),
+        alsa_output_rank,
+    )
+}
+
+fn find_input_candidates(host: &cpal::Host, name: Option<&str>) -> Vec<cpal::Device> {
+    collect_ranked_candidates(
+        host.input_devices().ok(),
+        name,
+        host.default_input_device(),
+        alsa_input_rank,
+    )
+}
+
+fn open_best_output_stream(
+    candidates: Vec<cpal::Device>,
+    renderer: &Arc<Mutex<TimelineRenderer>>,
+) -> (Option<cpal::Stream>, Option<String>, Option<String>) {
+    let mut first_err: Option<String> = None;
+    let mut fallback_name: Option<String> = None;
+    for dev in candidates {
+        let dev_name = dev
+            .description()
+            .ok()
+            .map(|desc| desc.name().to_string());
+        if fallback_name.is_none() {
+            fallback_name = dev_name.clone();
+        }
+        let Ok(cfg) = dev.default_output_config() else {
+            continue;
+        };
+        let ch = cfg.channels() as usize;
+        let fmt = cfg.sample_format();
+        let sc: cpal::StreamConfig = cfg.config();
+        let built = match fmt {
+            cpal::SampleFormat::F32 => build_out::<f32>(&dev, sc, ch, renderer.clone()),
+            cpal::SampleFormat::I16 => build_out::<i16>(&dev, sc, ch, renderer.clone()),
+            cpal::SampleFormat::U16 => build_out::<u16>(&dev, sc, ch, renderer.clone()),
+            cpal::SampleFormat::I32 => build_out::<i32>(&dev, sc, ch, renderer.clone()),
+            other => Err(format!("Unsupported audio output format: {other:?}")),
+        };
+        match built {
+            Ok(s) => {
+                let _ = s.play();
+                return (Some(s), dev_name, None);
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    let err = first_err.or_else(|| Some("No audio output device found.".to_string()));
+    (None, fallback_name, err)
+}
+
+fn open_best_input_stream(
+    candidates: Vec<cpal::Device>,
+) -> (Option<cpal::Stream>, Option<String>, Arc<MicState>) {
+    let mut fallback_name: Option<String> = None;
+    for dev in candidates {
+        let dev_name = dev
+            .description()
+            .ok()
+            .map(|desc| desc.name().to_string());
+        if fallback_name.is_none() {
+            fallback_name = dev_name.clone();
+        }
+        let Ok(cfg) = dev.default_input_config() else {
+            continue;
+        };
+        let mic = Arc::new(MicState {
+            recording: AtomicBool::new(false),
+            peak: AtomicU32::new(0.0f32.to_bits()),
+            sample_rate: cfg.sample_rate(),
+            samples: Mutex::new(Vec::new()),
+            live_peaks: Mutex::new(Vec::new()),
+        });
+        let fmt = cfg.sample_format();
+        let ch = cfg.channels() as usize;
+        let sc: cpal::StreamConfig = cfg.config();
+        let built = match fmt {
+            cpal::SampleFormat::F32 => build_in::<f32>(&dev, sc, ch, mic.clone()),
+            cpal::SampleFormat::I16 => build_in::<i16>(&dev, sc, ch, mic.clone()),
+            cpal::SampleFormat::U16 => build_in::<u16>(&dev, sc, ch, mic.clone()),
+            cpal::SampleFormat::I32 => build_in::<i32>(&dev, sc, ch, mic.clone()),
+            _ => continue,
+        };
+        if let Ok(s) = built {
+            let _ = s.play();
+            return (Some(s), dev_name, mic);
+        }
+    }
+    let mic = Arc::new(MicState {
+        recording: AtomicBool::new(false),
+        peak: AtomicU32::new(0.0f32.to_bits()),
+        sample_rate: 48_000,
+        samples: Mutex::new(Vec::new()),
+        live_peaks: Mutex::new(Vec::new()),
+    });
+    (None, fallback_name, mic)
 }
 
 fn build_out<T>(
@@ -466,4 +609,111 @@ where
         None,
     )
     .map_err(|e| format!("Could not open microphone input: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hides_virtual_and_redundant_alsa_drivers() {
+        for hidden in [
+            "null",
+            "default",
+            "pipewire",
+            "pulse",
+            "lavrate",
+            "samplerate",
+            "speexrate",
+            "speex",
+            "upmix",
+            "vdownmix",
+            "oss",
+            "jack",
+            "usbstream:CARD=Talk",
+            "surround51:CARD=Talk,DEV=0",
+            "iec958:CARD=S5,DEV=0",
+            "spdif:CARD=PCH,DEV=0",
+            "rear:CARD=Generic,DEV=0",
+        ] {
+            assert!(
+                is_hidden_alsa_driver(Some(hidden)),
+                "expected {hidden} to be hidden"
+            );
+        }
+
+        for visible in [
+            "sysdefault:CARD=Talk",
+            "plughw:CARD=Talk,DEV=0",
+            "dsnoop:CARD=Talk,DEV=0",
+            "front:CARD=Talk,DEV=0",
+            "hw:CARD=Talk,DEV=0",
+            "dmix:CARD=Generic_1,DEV=0",
+            "hdmi:CARD=PCH,DEV=0",
+        ] {
+            assert!(
+                !is_hidden_alsa_driver(Some(visible)),
+                "expected {visible} to stay visible"
+            );
+        }
+        assert!(!is_hidden_alsa_driver(None));
+    }
+
+    #[test]
+    fn deduplicates_device_names_and_preserves_order() {
+        let raw = vec![
+            ("Default Audio Device".into(), Some("default".into())),
+            ("PipeWire Sound Server".into(), Some("pipewire".into())),
+            ("Discard".into(), Some("null".into())),
+            ("HD-Audio Generic".into(), Some("usbstream:CARD=Generic_1".into())),
+            ("HD-Audio Generic".into(), Some("usbstream:CARD=Generic".into())),
+            ("JLab GO Talk, USB Audio".into(), Some("hw:CARD=Talk,DEV=0".into())),
+            ("JLab GO Talk, USB Audio".into(), Some("plughw:CARD=Talk,DEV=0".into())),
+            ("JLab GO Talk, USB Audio".into(), Some("sysdefault:CARD=Talk".into())),
+            ("JLab GO Talk, USB Audio".into(), Some("front:CARD=Talk,DEV=0".into())),
+            ("JLab GO Talk, USB Audio".into(), Some("dsnoop:CARD=Talk,DEV=0".into())),
+            ("OBSBOT Meet 2, USB Audio".into(), Some("hw:CARD=O2,DEV=0".into())),
+            ("OBSBOT Meet 2, USB Audio".into(), Some("sysdefault:CARD=O2".into())),
+            ("USB Mic (macOS/Win)".into(), None),
+            ("USB Mic (macOS/Win)".into(), None),
+        ];
+
+        assert_eq!(
+            dedup_device_names(raw),
+            vec![
+                "JLab GO Talk, USB Audio",
+                "OBSBOT Meet 2, USB Audio",
+                "USB Mic (macOS/Win)",
+            ]
+        );
+    }
+
+    #[test]
+    fn alsa_ranks_prefer_shared_sysdefault_aliases() {
+        assert!(
+            alsa_input_rank(Some("sysdefault:CARD=Talk"))
+                < alsa_input_rank(Some("plughw:CARD=Talk,DEV=0"))
+        );
+        assert!(
+            alsa_input_rank(Some("plughw:CARD=Talk,DEV=0"))
+                < alsa_input_rank(Some("dsnoop:CARD=Talk,DEV=0"))
+        );
+        assert!(
+            alsa_input_rank(Some("dsnoop:CARD=Talk,DEV=0"))
+                < alsa_input_rank(Some("hw:CARD=Talk,DEV=0"))
+        );
+
+        assert!(
+            alsa_output_rank(Some("sysdefault:CARD=S5"))
+                < alsa_output_rank(Some("dmix:CARD=S5,DEV=0"))
+        );
+        assert!(
+            alsa_output_rank(Some("dmix:CARD=S5,DEV=0"))
+                < alsa_output_rank(Some("plughw:CARD=S5,DEV=0"))
+        );
+        assert!(
+            alsa_output_rank(Some("plughw:CARD=S5,DEV=0"))
+                < alsa_output_rank(Some("hw:CARD=S5,DEV=0"))
+        );
+    }
 }
