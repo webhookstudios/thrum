@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use egui::{Align, CornerRadius, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, Stroke, Ui};
+use egui::{CornerRadius, Key, KeyboardShortcut, Margin, Modifiers, RichText, Stroke, Ui};
 use sedge_kit::{self as kit, icons};
 use thrum_core::model::format_time;
 
@@ -241,124 +241,132 @@ impl ThrumApp {
 
     fn show_status_bar(&mut self, ui: &mut Ui) {
         let p = kit::palette(ui.ctx());
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let hint = if self.studio.importing_count > 0 {
-                "Importing audio…".into()
-            } else if self.studio.snap.recording {
-                let name = self
-                    .studio
-                    .rec_track_id
-                    .and_then(|id| self.studio.project.track(id))
-                    .map(|t| t.name.as_str())
-                    .unwrap_or("Track");
-                let state_word = if self.studio.snap.recording_paused {
-                    "Recording paused on"
-                } else {
-                    "Recording onto"
-                };
-                format!(
-                    "{state_word} {name} · {}",
-                    format_time(self.studio.snap.live_rec_duration)
-                )
-            } else if self.studio.selected_clip_ids.len() > 1 {
-                format!(
-                    "{} clips grouped · Drag any header to move together · Click empty space to ungroup",
-                    self.studio.selected_clip_ids.len()
-                )
+        let hint = if self.studio.importing_count > 0 {
+            "Importing audio…".into()
+        } else if self.studio.snap.recording {
+            let name = self
+                .studio
+                .rec_track_id
+                .and_then(|id| self.studio.project.track(id))
+                .map(|t| t.name.as_str())
+                .unwrap_or("Track");
+            let state_word = if self.studio.snap.recording_paused {
+                "Recording paused on"
             } else {
-                match self.studio.tool {
-                    ToolKind::Select => {
-                        "Drag waveform to select · Drag clip header to move · Drag edges to trim".into()
-                    }
-                    ToolKind::Razor => "Click any clip waveform to split it at that spot".into(),
-                    ToolKind::Marker => "Click the time ruler to drop a named marker".into(),
-                    ToolKind::Hand => "Drag horizontally to pan across the timeline".into(),
-                }
+                "Recording onto"
             };
-            ui.label(RichText::new(hint).small().color(p.muted));
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if crate::ui_widgets::compact_icon_button(
-                    ui,
-                    icons::MAGNIFYING_GLASS_PLUS,
-                    "Zoom in (Ctrl++)",
-                )
-                .clicked()
-                {
-                    self.studio.actions.push(Action::ZoomIn);
+            format!(
+                "{state_word} {name} · {}",
+                format_time(self.studio.snap.live_rec_duration)
+            )
+        } else if self.studio.selected_clip_ids.len() > 1 {
+            format!(
+                "{} clips grouped · Drag any header to move together · Click empty space to ungroup",
+                self.studio.selected_clip_ids.len()
+            )
+        } else {
+            match self.studio.tool {
+                ToolKind::Select => {
+                    "Drag waveform to select · Drag clip header to move · Drag edges to trim".into()
                 }
+                ToolKind::Razor => "Click any clip waveform to split it at that spot".into(),
+                ToolKind::Marker => "Click the time ruler to drop a named marker".into(),
+                ToolKind::Hand => "Drag horizontally to pan across the timeline".into(),
+            }
+        };
 
-                crate::ui_widgets::slim_slider(
-                    ui,
-                    &mut self.studio.zoom_pps,
-                    crate::state::MIN_ZOOM_PPS..=crate::state::MAX_ZOOM_PPS,
-                    104.0,
-                    true,
-                    "Timeline zoom (Ctrl+Scroll)",
-                );
+        egui::Sides::new()
+            .height(24.0)
+            .spacing(8.0)
+            .shrink_left()
+            .truncate()
+            .show(
+                ui,
+                |ui| {
+                    ui.add(egui::Label::new(RichText::new(hint).small().color(p.muted)).truncate());
+                },
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if crate::ui_widgets::compact_icon_button(
+                        ui,
+                        icons::MAGNIFYING_GLASS_PLUS,
+                        "Zoom in (Ctrl++)",
+                    )
+                    .clicked()
+                    {
+                        self.studio.actions.push(Action::ZoomIn);
+                    }
 
-                if crate::ui_widgets::compact_icon_button(
-                    ui,
-                    icons::MAGNIFYING_GLASS_MINUS,
-                    "Zoom out (Ctrl+-)",
-                )
-                .clicked()
-                {
-                    self.studio.actions.push(Action::ZoomOut);
-                }
+                    crate::ui_widgets::slim_slider(
+                        ui,
+                        &mut self.studio.zoom_pps,
+                        crate::state::MIN_ZOOM_PPS..=crate::state::MAX_ZOOM_PPS,
+                        104.0,
+                        true,
+                        "Timeline zoom (Ctrl+Scroll)",
+                    );
 
-                if crate::ui_widgets::compact_icon_button(
-                    ui,
-                    icons::ARROWS_OUT_LINE_HORIZONTAL,
-                    "Fit project in view (Ctrl+0)",
-                )
-                .clicked()
-                {
-                    self.studio.actions.push(Action::ZoomFit);
-                }
+                    if crate::ui_widgets::compact_icon_button(
+                        ui,
+                        icons::MAGNIFYING_GLASS_MINUS,
+                        "Zoom out (Ctrl+-)",
+                    )
+                    .clicked()
+                    {
+                        self.studio.actions.push(Action::ZoomOut);
+                    }
 
-                let wz = self.studio.waveform_zoom;
-                let wlabel = if (wz - wz.round()).abs() < 0.05 {
-                    format!("{} {:.0}×", icons::WAVEFORM, wz)
-                } else {
-                    format!("{} {:.1}×", icons::WAVEFORM, wz)
-                };
-                let boosted = (wz - 1.0).abs() > 0.05;
-                let wbtn = egui::Button::new(
-                    RichText::new(wlabel)
-                        .size(11.0)
-                        .color(if boosted { p.accent } else { p.muted }),
-                )
-                .fill(if boosted {
-                    kit::mix(p.card_bg, p.accent_bg, 0.16)
-                } else {
-                    p.card_bg
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    if boosted { p.accent } else { p.line },
-                ))
-                .corner_radius(CornerRadius::same(6))
-                .min_size(egui::vec2(56.0, 20.0));
-                let wresp = ui
-                    .add(wbtn)
-                    .on_hover_text("Boost waveform height visually (right-click to reset; does not change audio volume)");
-                if wresp.clicked() {
-                    self.studio.waveform_zoom = if wz < 1.3 {
-                        1.5
-                    } else if wz < 1.8 {
-                        2.0
-                    } else if wz < 2.6 {
-                        3.0
+                    if crate::ui_widgets::compact_icon_button(
+                        ui,
+                        icons::ARROWS_OUT_LINE_HORIZONTAL,
+                        "Fit project in view (Ctrl+0)",
+                    )
+                    .clicked()
+                    {
+                        self.studio.actions.push(Action::ZoomFit);
+                    }
+
+                    let wz = self.studio.waveform_zoom;
+                    let wlabel = if (wz - wz.round()).abs() < 0.05 {
+                        format!("{} {:.0}×", icons::WAVEFORM, wz)
                     } else {
-                        1.0
+                        format!("{} {:.1}×", icons::WAVEFORM, wz)
                     };
-                } else if wresp.secondary_clicked() {
-                    self.studio.waveform_zoom = 1.0;
-                }
-            });
-        });
+                    let boosted = (wz - 1.0).abs() > 0.05;
+                    let wbtn = egui::Button::new(
+                        RichText::new(wlabel)
+                            .size(11.0)
+                            .color(if boosted { p.accent } else { p.muted }),
+                    )
+                    .fill(if boosted {
+                        kit::mix(p.card_bg, p.accent_bg, 0.16)
+                    } else {
+                        p.card_bg
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if boosted { p.accent } else { p.line },
+                    ))
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(egui::vec2(56.0, 20.0));
+                    let wresp = ui
+                        .add(wbtn)
+                        .on_hover_text("Boost waveform height visually (right-click to reset; does not change audio volume)");
+                    if wresp.clicked() {
+                        self.studio.waveform_zoom = if wz < 1.3 {
+                            1.5
+                        } else if wz < 1.8 {
+                            2.0
+                        } else if wz < 2.6 {
+                            3.0
+                        } else {
+                            1.0
+                        };
+                    } else if wresp.secondary_clicked() {
+                        self.studio.waveform_zoom = 1.0;
+                    }
+                },
+            );
     }
 
     fn toast_ui(&mut self, ctx: &egui::Context) {
@@ -413,11 +421,10 @@ impl eframe::App for ThrumApp {
         self.studio.tick(&ctx);
 
         let p = kit::palette(&ctx);
-        let header_h = if self.studio.screen == Screen::Editor {
-            52.0
-        } else {
-            48.0
-        };
+        let win_w = ctx.content_rect().width();
+        let in_editor = self.studio.screen == Screen::Editor;
+        let compact_header = in_editor && win_w < header::COMPACT_HEADER_BREAKPOINT;
+        let header_h = header::header_height(in_editor, win_w);
 
         egui::Panel::top("header")
             .exact_size(header_h)
@@ -427,7 +434,7 @@ impl eframe::App for ThrumApp {
                     .inner_margin(Margin::symmetric(10, 6))
                     .stroke(Stroke::new(1.0, p.line)),
             )
-            .show(ui, |ui| header::show_header(ui, &mut self.studio));
+            .show(ui, |ui| header::show_header(ui, &mut self.studio, compact_header));
 
         let hovering = self.is_hovering_files(&ctx);
 
