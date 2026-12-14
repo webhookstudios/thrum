@@ -914,18 +914,15 @@ pub fn trim_silences_on_track(
             continue;
         }
 
-        let mut clip_saved = 0.0f64;
+        let mut ripple_cursor = clip.start_secs;
+        let mut total_kept = 0.0f64;
         let orig_dur = clip.duration_secs;
         let last_idx = kept_ranges.len() - 1;
         for (idx, (sa, sb)) in kept_ranges.into_iter().enumerate() {
-            let gap_before = if idx == 0 { sa } else { 0.0 };
-            if idx == 0 {
-                clip_saved += gap_before;
-            }
             let seg_dur = sb - sa;
             let seg_id = if idx == 0 { clip.id } else { proj.alloc_id() };
             let timeline_start = if opts.ripple {
-                clip.start_secs + sa - clip_saved
+                ripple_cursor
             } else {
                 clip.start_secs + sa
             };
@@ -950,23 +947,10 @@ pub fn trim_silences_on_track(
             seg.automation = slice_clip_automation(&clip, sa, sb);
             new_clips.push(seg);
 
-            // Accumulate interior gap removed after this segment.
-            if idx < cuts.len() {
-                let (ca, cb) = cuts[idx];
-                if sa <= ca + 1e-4 {
-                    clip_saved += (cb - ca).max(0.0);
-                }
-            }
+            ripple_cursor += seg_dur;
+            total_kept += seg_dur;
         }
-        // Account for trailing cut if it fell after the last kept range.
-        if let Some(&(ca, cb)) = cuts.last()
-            && cb >= orig_dur - 0.005
-            && ca > 0.0
-        {
-            let expected_saved: f64 = cuts.iter().map(|(a, b)| b - a).sum();
-            clip_saved = clip_saved.max(expected_saved);
-        }
-        total_saved += clip_saved;
+        total_saved += (orig_dur - total_kept).max(0.0);
     }
 
     if let Some(t) = proj.track_mut(track_id) {

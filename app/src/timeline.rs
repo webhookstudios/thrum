@@ -33,6 +33,7 @@ pub struct TimelineInteraction {
     context_clip_id: Option<u64>,
     context_gain_db: f32,
     hscroll_drag_offset: Option<f32>,
+    drag_group_starts: Vec<(u64, f64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -1055,7 +1056,9 @@ fn draw_track_lane(
             Pos2::new(x1.max(x0 + 8.0), rect.bottom() - 5.0),
         );
         let vis_rect = clip_rect.intersect(rect);
-        let is_sel = studio.selected_clip_id == Some(clip.id);
+        let is_sel = studio.is_clip_selected(clip.id);
+        let in_group =
+            studio.selected_clip_ids.len() > 1 && studio.selected_clip_ids.contains(&clip.id);
         let body_fill = clip_fill(track.color_idx, is_sel, &p);
         let border = clip_stroke(track.color_idx, is_sel, &p);
 
@@ -1086,12 +1089,17 @@ fn draw_track_lane(
             );
         }
         if vis_rect.width() > 110.0 {
+            let meta = if in_group {
+                format!("GRP · {:.1}s", clip.duration_secs)
+            } else {
+                format!("{:.1}s", clip.duration_secs)
+            };
             ui.painter().with_clip_rect(hdr_rect).text(
                 Pos2::new(vis_rect.right() - 8.0, hdr_rect.center().y),
                 egui::Align2::RIGHT_CENTER,
-                format!("{:.1}s", clip.duration_secs),
+                meta,
                 FontId::monospace(10.0),
-                p.muted,
+                if in_group { p.accent } else { p.muted },
             );
         }
 
@@ -1360,8 +1368,10 @@ fn draw_track_lane(
             });
         interact.context_clip_id = hit_cid;
         interact.context_gain_db = y_to_gain_db(pos.y, clip_wave_rect(rect.left(), rect.right(), rect));
-        if let Some(cid) = hit_cid {
-            studio.selected_clip_id = Some(cid);
+        if let Some(cid) = hit_cid
+            && !studio.is_clip_selected(cid)
+        {
+            studio.select_single_clip(cid);
         }
     }
 
@@ -1438,13 +1448,35 @@ fn draw_track_lane(
                     ui.close();
                 }
             }
-            if ui.button("Duplicate clip (Ctrl+D)").clicked() {
-                studio.actions.push(Action::DuplicateSelectedClip);
-                ui.close();
-            }
-            if ui.button("Delete clip (Del)").clicked() {
-                studio.actions.push(Action::DeleteSelected(false));
-                ui.close();
+            let group_n = studio.selected_group_ids().len();
+            if group_n > 1 && studio.is_clip_selected(cid) {
+                if ui
+                    .button(format!("Duplicate {group_n} grouped clips (Ctrl+D)"))
+                    .clicked()
+                {
+                    studio.actions.push(Action::DuplicateSelectedClip);
+                    ui.close();
+                }
+                if ui
+                    .button(format!("Delete {group_n} grouped clips (Del)"))
+                    .clicked()
+                {
+                    studio.actions.push(Action::DeleteSelected(false));
+                    ui.close();
+                }
+                if ui.button("Exit group selection").clicked() {
+                    studio.actions.push(Action::UngroupClips);
+                    ui.close();
+                }
+            } else {
+                if ui.button("Duplicate clip (Ctrl+D)").clicked() {
+                    studio.actions.push(Action::DuplicateSelectedClip);
+                    ui.close();
+                }
+                if ui.button("Delete clip (Del)").clicked() {
+                    studio.actions.push(Action::DeleteSelected(false));
+                    ui.close();
+                }
             }
         }
     });
@@ -1530,85 +1562,119 @@ fn draw_track_lane(
             } else if let Some(hit) =
                 hit_test_clip(&track.clips, rect, studio.scroll_secs, studio.zoom_pps, pos)
             {
-                match hit {
-                    ClipHit::Header(cid) => {
-                        studio.selected_clip_id = Some(cid);
-                        if let Some((_, c)) = studio.project.clip(cid) {
-                            interact.drag_mode = Some(DragMode::MoveClip { clip_id: cid });
-                            interact.drag_start_x = pos.x;
-                            interact.drag_orig_val = c.start_secs;
-                            interact.pushed_undo = false;
-                        }
+                let ctrl_held = ui.ctx().input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
+                let hit_cid = match hit {
+                    ClipHit::Header(id)
+                    | ClipHit::LeftEdge(id)
+                    | ClipHit::RightEdge(id)
+                    | ClipHit::FadeIn(id)
+                    | ClipHit::FadeOut(id)
+                    | ClipHit::Body(id) => id,
+                };
+                if ctrl_held {
+                    if lane_resp.drag_started_by(egui::PointerButton::Primary) {
+                        studio.toggle_clip_in_group(hit_cid);
+                        studio.selection = None;
                     }
-                    ClipHit::LeftEdge(cid) => {
-                        studio.selected_clip_id = Some(cid);
-                        if let Some((_, c)) = studio.project.clip(cid) {
-                            interact.drag_mode = Some(DragMode::TrimLeft { clip_id: cid });
-                            interact.drag_start_x = pos.x;
-                            interact.drag_orig_val = c.start_secs;
-                            interact.drag_orig_dur = c.duration_secs;
-                            interact.drag_orig_offset = c.source_offset_secs;
-                            interact.pushed_undo = false;
+                } else {
+                    match hit {
+                        ClipHit::Header(cid) => {
+                            if !(studio.selected_clip_ids.len() > 1 && studio.is_clip_selected(cid))
+                            {
+                                studio.select_single_clip(cid);
+                            } else {
+                                studio.selected_clip_id = Some(cid);
+                            }
+                            if let Some((_, c)) = studio.project.clip(cid) {
+                                interact.drag_mode = Some(DragMode::MoveClip { clip_id: cid });
+                                interact.drag_start_x = pos.x;
+                                interact.drag_orig_val = c.start_secs;
+                                interact.pushed_undo = false;
+                                interact.drag_group_starts = studio
+                                    .selected_group_ids()
+                                    .into_iter()
+                                    .filter_map(|id| {
+                                        studio.project.clip(id).map(|(_, cl)| (id, cl.start_secs))
+                                    })
+                                    .collect();
+                            }
                         }
-                    }
-                    ClipHit::RightEdge(cid) => {
-                        studio.selected_clip_id = Some(cid);
-                        if let Some((_, c)) = studio.project.clip(cid) {
-                            interact.drag_mode = Some(DragMode::TrimRight { clip_id: cid });
-                            interact.drag_start_x = pos.x;
-                            interact.drag_orig_val = c.end_secs();
-                            interact.pushed_undo = false;
+                        ClipHit::LeftEdge(cid) => {
+                            studio.select_single_clip(cid);
+                            if let Some((_, c)) = studio.project.clip(cid) {
+                                interact.drag_mode = Some(DragMode::TrimLeft { clip_id: cid });
+                                interact.drag_start_x = pos.x;
+                                interact.drag_orig_val = c.start_secs;
+                                interact.drag_orig_dur = c.duration_secs;
+                                interact.drag_orig_offset = c.source_offset_secs;
+                                interact.pushed_undo = false;
+                            }
                         }
-                    }
-                    ClipHit::FadeIn(cid) => {
-                        studio.selected_clip_id = Some(cid);
-                        if let Some((_, c)) = studio.project.clip(cid) {
-                            interact.drag_mode = Some(DragMode::FadeIn { clip_id: cid });
-                            interact.drag_start_x = pos.x;
-                            interact.drag_orig_val = c.fade_in_secs;
-                            interact.pushed_undo = false;
+                        ClipHit::RightEdge(cid) => {
+                            studio.select_single_clip(cid);
+                            if let Some((_, c)) = studio.project.clip(cid) {
+                                interact.drag_mode = Some(DragMode::TrimRight { clip_id: cid });
+                                interact.drag_start_x = pos.x;
+                                interact.drag_orig_val = c.end_secs();
+                                interact.pushed_undo = false;
+                            }
                         }
-                    }
-                    ClipHit::FadeOut(cid) => {
-                        studio.selected_clip_id = Some(cid);
-                        if let Some((_, c)) = studio.project.clip(cid) {
-                            interact.drag_mode = Some(DragMode::FadeOut { clip_id: cid });
-                            interact.drag_start_x = pos.x;
-                            interact.drag_orig_val = c.fade_out_secs;
-                            interact.pushed_undo = false;
+                        ClipHit::FadeIn(cid) => {
+                            studio.select_single_clip(cid);
+                            if let Some((_, c)) = studio.project.clip(cid) {
+                                interact.drag_mode = Some(DragMode::FadeIn { clip_id: cid });
+                                interact.drag_start_x = pos.x;
+                                interact.drag_orig_val = c.fade_in_secs;
+                                interact.pushed_undo = false;
+                            }
                         }
-                    }
-                    ClipHit::Body(cid) => {
-                        studio.selected_clip_id = Some(cid);
-                        if lane_resp.clicked() {
-                            studio.selection = None;
-                            studio.engine.seek_secs(secs);
-                        } else {
-                            studio.selection = Some(TimeSelection {
-                                start_secs: secs,
-                                end_secs: secs,
-                                track_id: Some(tid),
-                            });
-                            interact.drag_mode = Some(DragMode::SelectRange {
-                                track_id: tid,
-                                anchor_secs: secs,
-                            });
+                        ClipHit::FadeOut(cid) => {
+                            studio.select_single_clip(cid);
+                            if let Some((_, c)) = studio.project.clip(cid) {
+                                interact.drag_mode = Some(DragMode::FadeOut { clip_id: cid });
+                                interact.drag_start_x = pos.x;
+                                interact.drag_orig_val = c.fade_out_secs;
+                                interact.pushed_undo = false;
+                            }
+                        }
+                        ClipHit::Body(cid) => {
+                            studio.select_single_clip(cid);
+                            if lane_resp.clicked() {
+                                studio.selection = None;
+                                studio.engine.seek_secs(secs);
+                            } else {
+                                studio.selection = Some(TimeSelection {
+                                    start_secs: secs,
+                                    end_secs: secs,
+                                    track_id: Some(tid),
+                                });
+                                interact.drag_mode = Some(DragMode::SelectRange {
+                                    track_id: tid,
+                                    anchor_secs: secs,
+                                });
+                            }
                         }
                     }
                 }
-            } else if lane_resp.clicked() {
-                studio.selection = None;
-                studio.engine.seek_secs(secs);
             } else {
-                studio.selection = Some(TimeSelection {
-                    start_secs: secs,
-                    end_secs: secs,
-                    track_id: Some(tid),
-                });
-                interact.drag_mode = Some(DragMode::SelectRange {
-                    track_id: tid,
-                    anchor_secs: secs,
-                });
+                let ctrl_held = ui.ctx().input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
+                if !ctrl_held {
+                    studio.clear_clip_selection();
+                }
+                if lane_resp.clicked() {
+                    studio.selection = None;
+                    studio.engine.seek_secs(secs);
+                } else {
+                    studio.selection = Some(TimeSelection {
+                        start_secs: secs,
+                        end_secs: secs,
+                        track_id: Some(tid),
+                    });
+                    interact.drag_mode = Some(DragMode::SelectRange {
+                        track_id: tid,
+                        anchor_secs: secs,
+                    });
+                }
             }
         }
     }
@@ -1635,15 +1701,39 @@ fn draw_track_lane(
                 });
             }
             DragMode::MoveClip { clip_id } => {
+                let is_group = interact.drag_group_starts.len() > 1;
                 if !interact.pushed_undo && dx_secs.abs() > 0.005 {
-                    studio.push_history("Move clip");
+                    studio.push_history(if is_group { "Move clip group" } else { "Move clip" });
                     interact.pushed_undo = true;
                 }
+                let excluded: Vec<u64> = if interact.drag_group_starts.is_empty() {
+                    vec![clip_id]
+                } else {
+                    interact.drag_group_starts.iter().map(|(id, _)| *id).collect()
+                };
                 let mut next = (interact.drag_orig_val + dx_secs).max(0.0);
                 if studio.project.snap_enabled {
-                    next = snap_time(&studio.project, studio.snap.playhead_secs, clip_id, next);
+                    next = snap_time_excluding(
+                        &studio.project,
+                        studio.snap.playhead_secs,
+                        &excluded,
+                        next,
+                    );
                 }
-                if let Some(c) = studio.project.clip_mut(clip_id) {
+                if is_group {
+                    let min_start = interact
+                        .drag_group_starts
+                        .iter()
+                        .map(|(_, s)| *s)
+                        .fold(f64::INFINITY, f64::min);
+                    let delta = (next - interact.drag_orig_val).max(-min_start);
+                    for &(gid, orig_s) in &interact.drag_group_starts {
+                        if let Some(c) = studio.project.clip_mut(gid) {
+                            c.start_secs = (orig_s + delta).max(0.0);
+                        }
+                    }
+                    studio.sync_pending = true;
+                } else if let Some(c) = studio.project.clip_mut(clip_id) {
                     c.start_secs = next;
                     studio.sync_pending = true;
                 }
@@ -1781,10 +1871,10 @@ fn hit_test_clip(
     None
 }
 
-fn snap_time(
+fn snap_time_excluding(
     proj: &thrum_core::model::Project,
     playhead: f64,
-    moving_id: u64,
+    moving_ids: &[u64],
     candidate: f64,
 ) -> f64 {
     let tol = 0.08;
@@ -1794,7 +1884,7 @@ fn snap_time(
     }
     for t in &proj.tracks {
         for c in &t.clips {
-            if c.id != moving_id {
+            if !moving_ids.contains(&c.id) {
                 targets.push(c.start_secs);
                 targets.push(c.end_secs());
             }

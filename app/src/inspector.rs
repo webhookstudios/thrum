@@ -462,7 +462,7 @@ fn show_voice_section(
         ],
         [
             (EasyVoicePreset::Voiceover, "Voiceover", "Crisp narration & air"),
-            (EasyVoicePreset::RoomRescue, "Room Rescue", "Strong cleanup & tight gate"),
+            (EasyVoicePreset::RoomRescue, "Room Rescue", "Tame room & noise"),
         ],
     ];
     for (ri, row) in preset_rows.into_iter().enumerate() {
@@ -502,9 +502,14 @@ fn show_voice_section(
             auto_stroke,
             egui::StrokeKind::Inside,
         );
+        let text_clip = Rect::from_min_max(
+            auto_rect.min + Vec2::new(0.0, 2.0),
+            Pos2::new(auto_rect.right() - 50.0, auto_rect.bottom() - 2.0),
+        );
+        let text_painter = ui.painter().with_clip_rect(text_clip);
         let text_left = auto_rect.left() + 12.0;
         let title_col = if auto_on { p.accent } else { p.fg };
-        ui.painter().text(
+        text_painter.text(
             Pos2::new(text_left, auto_rect.top() + 14.0),
             egui::Align2::LEFT_CENTER,
             format!("{}  Auto-edit from preset", icons::SLIDERS),
@@ -516,7 +521,7 @@ fn show_voice_section(
         } else {
             "Toggle on to auto-tune EQ, leveling & noise".into()
         };
-        ui.painter().text(
+        text_painter.text(
             Pos2::new(text_left, auto_rect.top() + 30.0),
             egui::Align2::LEFT_CENTER,
             sub,
@@ -1312,128 +1317,193 @@ fn show_clip_tab(ui: &mut Ui, studio: &mut Studio, p: &kit::Palette) {
         });
     });
 
+    let group = studio.selected_group_ids();
     ui.add_space(12.0);
-    section_eyebrow(ui, "Selected clip");
-    ui.add_space(4.0);
-    if let Some(cid) = studio.selected_clip_id {
-        if let Some((_, clip)) = studio.project.clip(cid) {
-            let mut c = clip.clone();
-            let mut changed = false;
-
-            kit::card(ui).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.label(RichText::new("Clip name").small().color(p.muted));
-                if ui
-                    .add(egui::TextEdit::singleline(&mut c.name).desired_width(ui.available_width()))
-                    .changed()
-                {
-                    changed = true;
-                }
-                ui.add_space(8.0);
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Start").small().color(p.muted));
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut c.start_secs)
-                                .range(0.0..=36000.0)
-                                .speed(0.02)
-                                .suffix(" s"),
-                        )
-                        .changed()
-                    {
-                        changed = true;
+    if group.len() > 1 {
+        section_eyebrow(ui, "Selected group");
+        ui.add_space(4.0);
+        let any_unmuted = group
+            .iter()
+            .any(|id| studio.project.clip(*id).is_some_and(|(_, c)| !c.muted));
+        kit::card(ui).inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} clips grouped", group.len()))
+                        .strong()
+                        .size(13.0)
+                        .color(p.accent),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Exit group").clicked() {
+                        studio.actions.push(Action::UngroupClips);
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("Length {:.2}s", c.duration_secs))
-                                .monospace()
-                                .small()
-                                .color(p.muted),
-                        );
-                    });
                 });
-
-                ui.add_space(8.0);
-                if labeled_slider(
-                    ui,
-                    "Clip gain",
-                    format!("{:+.1} dB", c.gain_db),
-                    &mut c.gain_db,
-                    -36.0..=18.0,
-                ) {
-                    changed = true;
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Quick edits, gain & speed above apply to all clips in this group. Click empty space on the timeline to ungroup.",
+                )
+                .small()
+                .color(p.muted),
+            );
+            ui.add_space(8.0);
+            ui.columns(2, |cols| {
+                let mute_lbl = if any_unmuted {
+                    "Mute group"
+                } else {
+                    "Unmute group"
+                };
+                if cols[0]
+                    .add_sized([cols[0].available_width(), 28.0], egui::Button::new(mute_lbl))
+                    .clicked()
+                {
+                    studio.actions.push(Action::SetGroupMuted(any_unmuted));
                 }
-                ui.add_space(6.0);
-                let max_fade = c.duration_secs * 0.8;
-                if labeled_slider_f64(
-                    ui,
-                    "Fade in",
-                    format!("{:.2}s", c.fade_in_secs),
-                    &mut c.fade_in_secs,
-                    0.0..=max_fade,
-                ) {
-                    changed = true;
-                }
-                ui.add_space(6.0);
-                if labeled_slider_f64(
-                    ui,
-                    "Fade out",
-                    format!("{:.2}s", c.fade_out_secs),
-                    &mut c.fade_out_secs,
-                    0.0..=max_fade,
-                ) {
-                    changed = true;
-                }
-
-                ui.add_space(8.0);
-                ui.label(RichText::new("Fade curve").small().color(p.muted));
-                ui.add_space(4.0);
-                if segmented_bar(
-                    ui,
-                    &mut c.fade_curve,
-                    &[
-                        (FadeCurve::Smooth, "Smooth", false),
-                        (FadeCurve::Linear, "Linear", false),
-                    ],
-                ) {
-                    changed = true;
-                }
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Mute clip").small().color(p.muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if switch_pill(ui, &mut c.muted, "Mute this clip") {
-                            changed = true;
-                        }
-                    });
-                });
-
-                ui.add_space(8.0);
-                if ui
+                if cols[1]
                     .add_sized(
-                        [ui.available_width(), 28.0],
-                        egui::Button::new(format!("{}  Duplicate clip", icons::COPY)),
+                        [cols[1].available_width(), 28.0],
+                        egui::Button::new(format!("{}  Duplicate", icons::COPY)),
                     )
                     .clicked()
                 {
                     studio.actions.push(Action::DuplicateSelectedClip);
                 }
             });
-
-            if changed && let Some(dst) = studio.project.clip_mut(cid) {
-                *dst = c;
-                studio.mark_audio_dirty();
+            ui.add_space(6.0);
+            if ui
+                .add_sized(
+                    [ui.available_width(), 28.0],
+                    egui::Button::new(format!("{}  Delete {} clips", icons::TRASH, group.len())),
+                )
+                .clicked()
+            {
+                studio.actions.push(Action::DeleteSelected(false));
             }
-        }
-    } else {
-        kit::card(ui).inner_margin(Margin::same(12)).show(ui, |ui| {
-            ui.label(
-                RichText::new("Click a clip on the timeline to adjust its timing, gain, and fades.")
-                    .small()
-                    .color(p.muted),
-            );
         });
+    } else {
+        section_eyebrow(ui, "Selected clip");
+        ui.add_space(4.0);
+        if let Some(cid) = studio.selected_clip_id {
+            if let Some((_, clip)) = studio.project.clip(cid) {
+                let mut c = clip.clone();
+                let mut changed = false;
+
+                kit::card(ui).inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.label(RichText::new("Clip name").small().color(p.muted));
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut c.name).desired_width(ui.available_width()))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.add_space(8.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Start").small().color(p.muted));
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut c.start_secs)
+                                    .range(0.0..=36000.0)
+                                    .speed(0.02)
+                                    .suffix(" s"),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("Length {:.2}s", c.duration_secs))
+                                    .monospace()
+                                    .small()
+                                    .color(p.muted),
+                            );
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    if labeled_slider(
+                        ui,
+                        "Clip gain",
+                        format!("{:+.1} dB", c.gain_db),
+                        &mut c.gain_db,
+                        -36.0..=18.0,
+                    ) {
+                        changed = true;
+                    }
+                    ui.add_space(6.0);
+                    let max_fade = c.duration_secs * 0.8;
+                    if labeled_slider_f64(
+                        ui,
+                        "Fade in",
+                        format!("{:.2}s", c.fade_in_secs),
+                        &mut c.fade_in_secs,
+                        0.0..=max_fade,
+                    ) {
+                        changed = true;
+                    }
+                    ui.add_space(6.0);
+                    if labeled_slider_f64(
+                        ui,
+                        "Fade out",
+                        format!("{:.2}s", c.fade_out_secs),
+                        &mut c.fade_out_secs,
+                        0.0..=max_fade,
+                    ) {
+                        changed = true;
+                    }
+
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Fade curve").small().color(p.muted));
+                    ui.add_space(4.0);
+                    if segmented_bar(
+                        ui,
+                        &mut c.fade_curve,
+                        &[
+                            (FadeCurve::Smooth, "Smooth", false),
+                            (FadeCurve::Linear, "Linear", false),
+                        ],
+                    ) {
+                        changed = true;
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Mute clip").small().color(p.muted));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if switch_pill(ui, &mut c.muted, "Mute this clip") {
+                                changed = true;
+                            }
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 28.0],
+                            egui::Button::new(format!("{}  Duplicate clip", icons::COPY)),
+                        )
+                        .clicked()
+                    {
+                        studio.actions.push(Action::DuplicateSelectedClip);
+                    }
+                });
+
+                if changed && let Some(dst) = studio.project.clip_mut(cid) {
+                    *dst = c;
+                    studio.mark_audio_dirty();
+                }
+            }
+        } else {
+            kit::card(ui).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.label(
+                    RichText::new("Click a clip on the timeline (Ctrl+Click to group multiple).")
+                        .small()
+                        .color(p.muted),
+                );
+            });
+        }
     }
 
     ui.add_space(12.0);

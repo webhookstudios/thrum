@@ -79,6 +79,8 @@ impl ThrumApp {
                     self.studio.mic_menu_close_at = None;
                     self.studio.rec_stop_menu_open = false;
                     self.studio.rec_stop_menu_close_at = None;
+                } else if self.studio.selected_clip_ids.len() > 1 {
+                    self.studio.clear_clip_selection();
                 } else {
                     self.studio.selection = None;
                 }
@@ -258,6 +260,11 @@ impl ThrumApp {
                 format!(
                     "{state_word} {name} · {}",
                     format_time(self.studio.snap.live_rec_duration)
+                )
+            } else if self.studio.selected_clip_ids.len() > 1 {
+                format!(
+                    "{} clips grouped · Drag any header to move together · Click empty space to ungroup",
+                    self.studio.selected_clip_ids.len()
                 )
             } else {
                 match self.studio.tool {

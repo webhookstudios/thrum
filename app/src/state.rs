@@ -1,6 +1,6 @@
 //! Application state, action queue, undo/redo coordination, recording, and file I/O.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -126,6 +126,8 @@ pub enum Action {
     TrimToSelection,
     SilenceSelection,
     DuplicateSelectedClip,
+    SetGroupMuted(bool),
+    UngroupClips,
     AddMarkerAtPlayhead,
     AddMarkerAt(f64),
     DeleteMarker(u64),
@@ -193,6 +195,7 @@ pub struct Studio {
 
     pub selected_track_id: Option<u64>,
     pub selected_clip_id: Option<u64>,
+    pub selected_clip_ids: BTreeSet<u64>,
     pub selection: Option<TimeSelection>,
     pub clipboard: Option<AudioAsset>,
 
@@ -297,6 +300,7 @@ impl Studio {
             waveform_zoom: 1.0,
             selected_track_id,
             selected_clip_id: None,
+            selected_clip_ids: BTreeSet::new(),
             selection: None,
             clipboard: None,
             zoom_pps: 96.0,
@@ -384,6 +388,10 @@ impl Studio {
             .tracks
             .first()
             .and_then(|t| t.clips.first().map(|c| c.id));
+        self.selected_clip_ids.clear();
+        if let Some(cid) = self.selected_clip_id {
+            self.selected_clip_ids.insert(cid);
+        }
         self.selection = None;
         self.scroll_secs = 0.0;
         self.spectrogram_cache.clear();
@@ -642,6 +650,7 @@ impl Studio {
                     if let Some((label, proj, assets)) = self.history.undo(&self.project, &self.assets) {
                         self.project = proj;
                         self.assets = assets;
+                        self.prune_selected_clips();
                         self.spectrogram_cache.clear();
                         self.dirty = true;
                         self.engine.sync_project(&self.project, &self.assets);
@@ -652,6 +661,7 @@ impl Studio {
                     if let Some((label, proj, assets)) = self.history.redo(&self.project, &self.assets) {
                         self.project = proj;
                         self.assets = assets;
+                        self.prune_selected_clips();
                         self.spectrogram_cache.clear();
                         self.dirty = true;
                         self.engine.sync_project(&self.project, &self.assets);
@@ -933,14 +943,26 @@ impl Studio {
                         self.push_history(if ripple { "Ripple delete" } else { "Delete range" });
                         delete_selection(&mut self.project, target, ripple);
                         self.selection = None;
+                        self.prune_selected_clips();
                         self.engine.sync_project(&self.project, &self.assets);
-                    } else if let Some(cid) = self.selected_clip_id {
-                        self.push_history("Delete clip");
-                        for t in &mut self.project.tracks {
-                            t.clips.retain(|c| c.id != cid);
+                    } else {
+                        let group = self.selected_group_ids();
+                        if !group.is_empty() {
+                            self.push_history(if group.len() > 1 {
+                                "Delete clip group"
+                            } else {
+                                "Delete clip"
+                            });
+                            for t in &mut self.project.tracks {
+                                t.clips.retain(|c| !group.contains(&c.id));
+                            }
+                            let count = group.len();
+                            self.clear_clip_selection();
+                            self.engine.sync_project(&self.project, &self.assets);
+                            if count > 1 {
+                                self.toast(format!("Deleted {count} clips"), None);
+                            }
                         }
-                        self.selected_clip_id = None;
-                        self.engine.sync_project(&self.project, &self.assets);
                     }
                 }
                 Action::TrimToSelection => {
@@ -955,22 +977,43 @@ impl Studio {
                     }
                 }
                 Action::SilenceSelection => {
-                    if let Some(cid) = self.active_target_clip_id() {
-                        self.push_history("Silence");
-                        transform_clip_region(
-                            &mut self.project,
-                            &mut self.assets,
-                            cid,
-                            self.selection,
-                            "Silence",
-                            |s, _| thrum_core::edit::op_silence(s),
-                        );
-                        self.spectrogram_cache.clear();
-                        self.engine.sync_project(&self.project, &self.assets);
-                    }
+                    self.apply_clip_op("Silence", "Silence", |s, _| thrum_core::edit::op_silence(s));
                 }
                 Action::DuplicateSelectedClip => {
-                    if let Some((_, clip)) = self.selected_clip_id.and_then(|id| self.project.clip(id)) {
+                    let group = self.selected_group_ids();
+                    if group.len() > 1 {
+                        let mut copies: Vec<(u64, Clip)> = Vec::new();
+                        let mut min_s = f64::MAX;
+                        let mut max_e = 0.0f64;
+                        for cid in &group {
+                            if let Some((t, c)) = self.project.clip(*cid) {
+                                min_s = min_s.min(c.start_secs);
+                                max_e = max_e.max(c.end_secs());
+                                copies.push((t.id, c.clone()));
+                            }
+                        }
+                        if !copies.is_empty() {
+                            let shift = (max_e - min_s).max(0.1) + 0.1;
+                            self.push_history("Duplicate clip group");
+                            let mut new_ids = BTreeSet::new();
+                            let mut last_new = None;
+                            for (tid, mut copy) in copies {
+                                copy.id = self.project.alloc_id();
+                                copy.start_secs += shift;
+                                copy.name = format!("{} copy", copy.name);
+                                new_ids.insert(copy.id);
+                                last_new = Some(copy.id);
+                                if let Some(t) = self.project.track_mut(tid) {
+                                    t.clips.push(copy);
+                                }
+                            }
+                            self.selected_clip_ids = new_ids;
+                            self.selected_clip_id = last_new;
+                            let n = self.selected_clip_ids.len();
+                            self.engine.sync_project(&self.project, &self.assets);
+                            self.toast(format!("Duplicated {n} clips"), None);
+                        }
+                    } else if let Some((_, clip)) = self.selected_clip_id.and_then(|id| self.project.clip(id)) {
                         let mut copy = clip.clone();
                         let tid = self
                             .project
@@ -985,10 +1028,25 @@ impl Studio {
                             copy.name = format!("{} copy", copy.name);
                             let cid = copy.id;
                             self.project.track_mut(tid).unwrap().clips.push(copy);
-                            self.selected_clip_id = Some(cid);
+                            self.select_single_clip(cid);
                             self.engine.sync_project(&self.project, &self.assets);
                         }
                     }
+                }
+                Action::SetGroupMuted(muted) => {
+                    let group = self.selected_group_ids();
+                    if !group.is_empty() {
+                        self.push_history(if muted { "Mute clips" } else { "Unmute clips" });
+                        for cid in &group {
+                            if let Some(c) = self.project.clip_mut(*cid) {
+                                c.muted = muted;
+                            }
+                        }
+                        self.engine.sync_project(&self.project, &self.assets);
+                    }
+                }
+                Action::UngroupClips => {
+                    self.clear_clip_selection();
                 }
                 Action::AddMarkerAtPlayhead => {
                     self.add_marker_at(self.snap.playhead_secs);
@@ -1259,31 +1317,26 @@ impl Studio {
                     self.apply_clip_op("Remove DC offset", "DC", |s, _| op_remove_dc_offset(s));
                 }
                 Action::ApplySpeedChange(factor) => {
-                    if let Some(cid) = self.active_target_clip_id()
-                        && let Some((_, clip)) = self.project.clip(cid)
-                    {
-                        let clip = clip.clone();
-                        if let Some(asset) = self.assets.get(clip.asset_id).cloned() {
-                            self.push_history("Change speed");
-                            let new_samples = speed_change_stereo(&asset.samples, factor);
-                            let new_id = self.project.alloc_id();
-                            let new_asset = AudioAsset::from_stereo(
-                                new_id,
-                                format!("{} ({factor:.2}x)", asset.name),
-                                asset.sample_rate,
-                                new_samples,
-                            );
-                            let new_dur = new_asset.duration_secs();
-                            self.assets.insert(new_asset);
-                            if let Some(c) = self.project.clip_mut(cid) {
-                                c.asset_id = new_id;
-                                c.source_offset_secs = 0.0;
-                                c.duration_secs = new_dur;
-                                c.fade_in_secs = c.fade_in_secs.min(new_dur);
-                                c.fade_out_secs = c.fade_out_secs.min(new_dur);
-                            }
+                    let group = self.selected_group_ids();
+                    if group.len() > 1 {
+                        self.push_history("Change group speed");
+                        let mut any = false;
+                        for cid in group {
+                            any |= self.apply_speed_to_clip(cid, factor);
+                        }
+                        if any {
                             self.spectrogram_cache.clear();
                             self.engine.sync_project(&self.project, &self.assets);
+                        } else {
+                            let _ = self.history.undo(&self.project, &self.assets);
+                        }
+                    } else if let Some(cid) = self.active_target_clip_id() {
+                        self.push_history("Change speed");
+                        if self.apply_speed_to_clip(cid, factor) {
+                            self.spectrogram_cache.clear();
+                            self.engine.sync_project(&self.project, &self.assets);
+                        } else {
+                            let _ = self.history.undo(&self.project, &self.assets);
                         }
                     }
                 }
@@ -1301,6 +1354,7 @@ impl Studio {
                     );
                     if pauses > 0 {
                         self.selection = None;
+                        self.prune_selected_clips();
                         self.engine.sync_project(&self.project, &self.assets);
                         self.toast(
                             format!("Removed {pauses} pauses (saved {saved:.1}s)"),
@@ -1509,10 +1563,122 @@ impl Studio {
         self.focus_marker_input = true;
     }
 
-    fn apply_clip_op<F>(&mut self, undo_label: &str, suffix: &str, op: F)
+    pub fn select_single_clip(&mut self, cid: u64) {
+        self.selected_clip_id = Some(cid);
+        self.selected_clip_ids.clear();
+        self.selected_clip_ids.insert(cid);
+    }
+
+    pub fn toggle_clip_in_group(&mut self, cid: u64) {
+        if self.selected_clip_ids.is_empty()
+            && let Some(prev) = self.selected_clip_id
+        {
+            self.selected_clip_ids.insert(prev);
+        }
+        if !self.selected_clip_ids.insert(cid) {
+            self.selected_clip_ids.remove(&cid);
+        }
+        self.prune_selected_clips();
+        if self.selected_clip_ids.contains(&cid) {
+            self.selected_clip_id = Some(cid);
+        } else {
+            self.selected_clip_id = self.selected_clip_ids.iter().copied().next();
+        }
+    }
+
+    pub fn clear_clip_selection(&mut self) {
+        self.selected_clip_id = None;
+        self.selected_clip_ids.clear();
+    }
+
+    pub fn is_clip_selected(&self, cid: u64) -> bool {
+        self.selected_clip_id == Some(cid) || self.selected_clip_ids.contains(&cid)
+    }
+
+    pub fn selected_group_ids(&self) -> Vec<u64> {
+        let mut out: Vec<u64> = self
+            .selected_clip_ids
+            .iter()
+            .copied()
+            .filter(|id| self.project.clip(*id).is_some())
+            .collect();
+        if out.is_empty()
+            && let Some(cid) = self.selected_clip_id
+            && self.project.clip(cid).is_some()
+        {
+            out.push(cid);
+        }
+        out
+    }
+
+    pub fn prune_selected_clips(&mut self) {
+        self.selected_clip_ids
+            .retain(|id| self.project.clip(*id).is_some());
+        if let Some(cid) = self.selected_clip_id
+            && self.project.clip(cid).is_none()
+        {
+            self.selected_clip_id = self.selected_clip_ids.iter().copied().next();
+        }
+    }
+
+    fn apply_speed_to_clip(&mut self, cid: u64, factor: f32) -> bool {
+        let Some((_, clip)) = self.project.clip(cid) else {
+            return false;
+        };
+        let clip = clip.clone();
+        let Some(asset) = self.assets.get(clip.asset_id).cloned() else {
+            return false;
+        };
+        let new_samples = speed_change_stereo(&asset.samples, factor);
+        let new_id = self.project.alloc_id();
+        let new_asset = AudioAsset::from_stereo(
+            new_id,
+            format!("{} ({factor:.2}x)", asset.name),
+            asset.sample_rate,
+            new_samples,
+        );
+        let new_dur = new_asset.duration_secs();
+        self.assets.insert(new_asset);
+        if let Some(c) = self.project.clip_mut(cid) {
+            c.asset_id = new_id;
+            c.source_offset_secs = 0.0;
+            c.duration_secs = new_dur;
+            c.fade_in_secs = c.fade_in_secs.min(new_dur);
+            c.fade_out_secs = c.fade_out_secs.min(new_dur);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_clip_op<F>(&mut self, undo_label: &str, suffix: &str, mut op: F)
     where
         F: FnMut(&mut [f32], u32),
     {
+        let has_range = self.selection.is_some_and(|s| s.is_active());
+        let group = self.selected_group_ids();
+        if !has_range && group.len() > 1 {
+            self.push_history(undo_label);
+            let mut any = false;
+            for cid in &group {
+                any |= transform_clip_region(
+                    &mut self.project,
+                    &mut self.assets,
+                    *cid,
+                    None,
+                    suffix,
+                    &mut op,
+                );
+            }
+            if any {
+                self.spectrogram_cache.clear();
+                self.engine.sync_project(&self.project, &self.assets);
+                self.toast(format!("{undo_label} ({} clips)", group.len()), None);
+            } else {
+                let _ = self.history.undo(&self.project, &self.assets);
+            }
+            return;
+        }
         let Some(cid) = self.active_target_clip_id() else {
             self.toast("Select a clip or drag a range first.", None);
             return;

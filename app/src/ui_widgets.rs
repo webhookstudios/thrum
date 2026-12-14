@@ -388,14 +388,15 @@ pub fn preset_tile(ui: &mut Ui, title: &str, subtitle: &str, active: bool) -> Re
         ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
         ui.painter()
             .rect_stroke(rect, CornerRadius::same(9), stroke, egui::StrokeKind::Inside);
-        ui.painter().text(
+        let text_painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(8.0, 2.0)));
+        text_painter.text(
             egui::pos2(rect.left() + 10.0, rect.top() + 15.0),
             egui::Align2::LEFT_CENTER,
             title,
             FontId::proportional(12.5),
             if active { p.accent } else { p.fg },
         );
-        ui.painter().text(
+        text_painter.text(
             egui::pos2(rect.left() + 10.0, rect.bottom() - 13.0),
             egui::Align2::LEFT_CENTER,
             subtitle,

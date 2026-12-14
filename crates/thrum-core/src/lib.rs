@@ -246,4 +246,54 @@ mod tests {
         assert!((anti_bin.max - 0.5).abs() < 1e-4);
         assert!((anti_bin.min + 0.5).abs() < 1e-4);
     }
+
+    #[test]
+    fn trim_dead_air_ripples_pieces_flush_with_leading_silence() {
+        let sr = 48_000u32;
+        let mut proj = Project::new("DeadAir", sr);
+        let tid = proj.add_track("Voice");
+        let mut assets = AssetStore::default();
+        // 0.8s leading silence + 0.5s tone + 1.0s silence + 0.5s tone + 0.8s trailing silence
+        let total_frames = (3.6 * sr as f64) as usize;
+        let mut samples = vec![0.0f32; total_frames * 2];
+        for f in (0.8 * sr as f64) as usize..(1.3 * sr as f64) as usize {
+            samples[f * 2] = 0.4;
+            samples[f * 2 + 1] = 0.4;
+        }
+        for f in (2.3 * sr as f64) as usize..(2.8 * sr as f64) as usize {
+            samples[f * 2] = 0.4;
+            samples[f * 2 + 1] = 0.4;
+        }
+        assets.insert(AudioAsset::from_stereo(1, "Rec", sr, samples));
+        let cid = proj.alloc_id();
+        proj.track_mut(tid).unwrap().clips.push(Clip {
+            id: cid,
+            asset_id: 1,
+            start_secs: 0.0,
+            duration_secs: 3.6,
+            ..Default::default()
+        });
+        let (pauses, saved) = trim_silences_on_track(
+            &mut proj,
+            &assets,
+            tid,
+            SilenceTrimOptions {
+                min_silence_secs: 0.4,
+                keep_pad_secs: 0.12,
+                ripple: true,
+                ..Default::default()
+            },
+        );
+        assert!(pauses >= 2);
+        assert!(saved > 2.0, "expected >2.0s saved, got {saved}");
+        let clips = &proj.track(tid).unwrap().clips;
+        assert_eq!(clips.len(), 2);
+        assert!((clips[0].start_secs - 0.0).abs() < 1e-6);
+        assert!(
+            (clips[1].start_secs - clips[0].end_secs()).abs() < 1e-6,
+            "pieces should line up flush: first ends {}, second starts {}",
+            clips[0].end_secs(),
+            clips[1].start_secs
+        );
+    }
 }
