@@ -722,7 +722,9 @@ fn update_hover_popover(
 
 fn show_markers_menu(button: &egui::Response, studio: &mut Studio) {
     let p = kit::palette(&button.ctx);
-    egui::Popup::menu(button).show(|ui| {
+    egui::Popup::menu(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
         ui.set_width(340.0);
         let has_markers = !studio.project.markers.is_empty();
         ui.horizontal(|ui| {
@@ -992,7 +994,9 @@ fn show_device_menu(button: &egui::Response, studio: &mut Studio) {
 
 fn show_main_menu(button: &egui::Response, studio: &mut Studio) {
     let in_editor = studio.screen == Screen::Editor;
-    egui::Popup::menu(button).show(|ui| {
+    egui::Popup::menu(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
         egui::CollapsingHeader::new(format!("{}  Theme & appearance", icons::PALETTE))
             .default_open(false)
             .show(ui, |ui| {
@@ -1078,6 +1082,7 @@ fn show_main_menu(button: &egui::Response, studio: &mut Studio) {
             ui.separator();
             if ui.button(format!("{}  Quit", icons::SIGN_OUT)).clicked() {
                 studio.actions.push(Action::Quit);
+                ui.close();
             }
         }
     });
