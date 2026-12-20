@@ -1,9 +1,19 @@
-# Thrum 1.0.0
+# Thrum 1.0.1
 
-Initial release of Thrum for Windows, Mac, and Linux.
+Thrum now shares one theme with the other webhookstudios apps.
 
-- Multi-track timeline with high-clarity waveform (plus visual waveform boost) and spectrogram views, minute/hour zoom-out, interactive horizontal scrollbar, Ctrl+Click multi-clip temporary grouping, click-free zero-crossing splits, auto-crossfades on overlapping clips, dead-air/silence ripple trimmer, clip volume automation curves & auto-ducking, and inline-nameable markers with a dedicated Markers manager menu.
-- Real-time playback and microphone overdub recording with hover-over-Record mic selector, pause/resume recording with hover stop foldout and paused-take playback preview, hot-switchable deduplicated input/output devices, and stereo + mic level meters.
-- Dedicated Voice suite with 1-click auto noise removal, Voice Tone sculptor, De-Esser, Breath & pause gate, Voice Leveler, six Voice presets (including Voiceover and Room Rescue) with toggleable Auto-edit calibration, high-pass rumble and 50/60 Hz hum filters, 3-band EQ, stereo echo, room reverb, live Before/After bypass, and 64-band FFT spectrum analyzer.
-- Self-contained `.thrum` project archives, drag-and-drop import, and export to WAV (16/24/32f), FLAC, OGG, and MP3.
-- Shared Sedge look with 12 themes, Light/Dark/System mode, 10 accent colors (collapsible in the main menu), and a responsive header bar for narrow windows.
+- **Apply to all apps:** the theme picker has a new switch, on by default. Pick a theme in any webhookstudios app and every app that follows it changes too, even ones that are already open. Turn it off and Thrum keeps its own look.
+- **Grove's Appearance page** sets the theme for all your apps at once and shows which ones follow it. **Manage in Grove** opens it.
+- **Themes fold away:** the themes sit under a header that shows the one you're using, like **Themes · Ember**, and stay closed until you open it.
+- **Dark-only and light-only themes** now say so ("Ember is a dark theme") instead of showing System, Light and Dark buttons.
+- Updating doesn't change your look: if Thrum had a theme of its own, it keeps it. An app you open for the first time starts in the theme you already picked.
+
+## Installing
+
+| System | File |
+| --- | --- |
+| Linux (Ubuntu 22.04 or newer) | `thrum_1.0.1_amd64.deb` |
+| Windows 10 and 11 | `Thrum-1.0.1-windows-setup.exe`, or the portable `.zip` |
+| Mac | `Thrum-1.0.1-macos-universal.dmg` |
+
+The Windows and Mac files aren't signed with a paid certificate. On Windows choose **More info**, then **Run anyway**. On a Mac, open the app once, then choose **Open Anyway** under System Settings › Privacy & Security.
