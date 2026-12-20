@@ -308,9 +308,6 @@ impl Follower {
                 sh.put(theme, scheme, accent);
             }
         }
-        if welcome {
-            mark_welcome(app_id);
-        }
         Self {
             app_id: app_id.into(),
             name: name.into(),
@@ -555,6 +552,10 @@ pub fn overlays(ctx: &egui::Context, f: &mut Follower, theme: &mut String, schem
     }
 
     if let Some(kind) = f.modal {
+        // The popup is once ever across all apps: the mark goes down as soon as it shows.
+        if kind == Modal::Welcome && !welcome_shown() {
+            mark_welcome(&f.app_id);
+        }
         let mut done = false;
         let resp = egui::Modal::new(egui::Id::unique("sedge-theme-modal")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(20))).show(ctx, |ui| {
             ui.set_width(300.0);
