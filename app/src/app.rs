@@ -413,6 +413,10 @@ impl ThrumApp {
 impl eframe::App for ThrumApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let s = &mut self.studio;
+        if s.follower.poll(&ctx, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent) {
+            s.settings.save(&s.paths.config);
+        }
         self.apply_theme(&ctx);
         #[cfg(target_os = "macos")]
         self.handle_mac_open();
@@ -513,6 +517,10 @@ impl eframe::App for ThrumApp {
             self.studio.icon.as_ref(),
         );
         self.toast_ui(&ctx);
+        let s = &mut self.studio;
+        if kit::shared::overlays(&ctx, &mut s.follower, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
+            s.settings.save(&s.paths.config);
+        }
         self.studio.process_actions(&ctx);
     }
 

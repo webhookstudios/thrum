@@ -1167,20 +1167,18 @@ fn show_main_menu(button: &egui::Response, studio: &mut Studio) {
     egui::Popup::menu(button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-        egui::CollapsingHeader::new(format!("{}  Theme & appearance", icons::PALETTE))
-            .default_open(false)
-            .show(ui, |ui| {
-                if kit::theme_picker(
-                    ui,
-                    &mut studio.settings.theme,
-                    &mut studio.settings.scheme,
-                    &mut studio.settings.accent,
-                )
-                .changed
-                {
-                    studio.settings.save(&studio.paths.config);
-                }
-            });
+        let s = &mut *studio;
+        if kit::shared::theme_section(
+            ui,
+            &mut s.follower,
+            &mut s.settings.theme,
+            &mut s.settings.scheme,
+            &mut s.settings.accent,
+        )
+        .changed
+        {
+            s.settings.save(&s.paths.config);
+        }
 
         ui.separator();
         if in_editor {

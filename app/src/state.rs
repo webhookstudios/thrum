@@ -230,13 +230,24 @@ pub struct Studio {
     pub import_rx: Receiver<ImportResult>,
     pub importing_count: usize,
     pub ctx: egui::Context,
+    /// Keeps Thrum in the shared Sedge look (webhookstudios/theme.json).
+    pub follower: kit::shared::Follower,
 }
 
 impl Studio {
     pub fn new(ctx: &egui::Context, initial_file: Option<PathBuf>) -> Self {
         kit::install_fonts(ctx);
         let paths = Paths::get();
-        let settings = Settings::load(&paths.config);
+        let existed = paths.config.exists();
+        let mut settings = Settings::load(&paths.config);
+        let follower = kit::shared::Follower::new(
+            "io.github.webhookstudios.Thrum",
+            "Thrum",
+            &mut settings.theme,
+            &mut settings.scheme,
+            &mut settings.accent,
+            existed,
+        );
         let system_dark = ctx
             .system_theme()
             .map(|t| t == egui::Theme::Dark)
@@ -330,6 +341,7 @@ impl Studio {
             import_rx,
             importing_count: 0,
             ctx: ctx.clone(),
+            follower,
         };
 
         if let Some(path) = initial_file {

@@ -12,6 +12,9 @@ use serde::Deserialize;
 
 pub use egui_phosphor::regular as icons;
 
+/// The shared theme (copied from sedge-design/rust/shared.rs).
+pub mod shared;
+
 // ---- palettes --------------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -47,6 +50,12 @@ fn themes_file() -> &'static ThemesFile {
 pub fn themes() -> Vec<(&'static str, &'static str)> {
     let f = themes_file();
     ORDER.iter().filter_map(|id| f.themes.get(*id).map(|t| (*id, t.label.as_str()))).collect()
+}
+
+/// `Some(true)` for a theme that is always dark, `Some(false)` for one always light, `None` for one
+/// with both (Sedge), so pickers only offer System/Light/Dark where it does something.
+pub fn fixed_dark(theme: &str) -> Option<bool> {
+    themes_file().themes.get(theme).and_then(|t| t.dark)
 }
 
 /// (color, label) of every accent; the first is "Theme color" with an empty color.
@@ -336,16 +345,26 @@ pub fn theme_picker(ui: &mut Ui, theme: &mut String, scheme: &mut String, accent
     let p = palette(ui.ctx());
     let mut out = PickerChange::default();
     ui.set_width(268.0);
-    ui.horizontal(|ui| {
-        for (id, icon, tip) in [("system", icons::CIRCLE_HALF, "Follow the system"), ("light", icons::SUN, "Light"), ("dark", icons::MOON, "Dark")] {
-            let on = scheme == id;
-            let b = egui::Button::new(RichText::new(icon).size(17.0)).selected(on).min_size(Vec2::new(82.0, 32.0)).corner_radius(CornerRadius::same(10));
-            if ui.add(b).on_hover_text(tip).clicked() && !on {
-                *scheme = id.to_string();
-                out.changed = true;
+    if let Some(dark) = fixed_dark(theme) {
+        // Only Sedge has both; the others are always light or always dark.
+        let name = themes().into_iter().find(|(id, _)| *id == theme.as_str()).map_or("This", |(_, l)| l);
+        ui.horizontal(|ui| {
+            ui.set_min_height(32.0);
+            ui.label(RichText::new(if dark { icons::MOON } else { icons::SUN }).size(15.0).color(p.muted));
+            ui.label(RichText::new(format!("{name} is a {} theme", if dark { "dark" } else { "light" })).size(12.5).color(p.muted));
+        });
+    } else {
+        ui.horizontal(|ui| {
+            for (id, icon, tip) in [("system", icons::CIRCLE_HALF, "Follow the system"), ("light", icons::SUN, "Light"), ("dark", icons::MOON, "Dark")] {
+                let on = scheme == id;
+                let b = egui::Button::new(RichText::new(icon).size(17.0)).selected(on).min_size(Vec2::new(82.0, 32.0)).corner_radius(CornerRadius::same(10));
+                if ui.add(b).on_hover_text(tip).clicked() && !on {
+                    *scheme = id.to_string();
+                    out.changed = true;
+                }
             }
-        }
-    });
+        });
+    }
     ui.add_space(6.0);
     ui.label(RichText::new("Theme").small().color(p.muted));
     egui::Grid::new("sedge-themes").spacing(Vec2::new(8.0, 8.0)).show(ui, |ui| {
