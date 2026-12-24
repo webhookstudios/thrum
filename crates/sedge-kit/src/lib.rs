@@ -232,12 +232,16 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     style.interaction.selectable_labels = false;
 
     let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    v.override_text_color = Some(p.fg);
+    // No override: it would also color the words on selected buttons, which sit on the accent.
+    v.override_text_color = None;
     v.weak_text_color = Some(p.muted);
     v.panel_fill = p.window_bg;
     v.window_fill = p.popover_bg;
     v.faint_bg_color = p.card_bg;
     v.extreme_bg_color = p.view_bg;
+    if !p.dark {
+        v.text_edit_bg_color = Some(mix(p.popover_bg, p.fg, 0.055)); // else white on white
+    }
     v.hyperlink_color = p.accent;
     v.window_stroke = Stroke::new(1.0, p.line);
     v.window_corner_radius = CornerRadius::same(14);
@@ -263,7 +267,7 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
         w.expansion = 0.0;
     }
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.fg);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.5, mix(p.fg, p.window_bg, 0.1));
+    v.widgets.inactive.fg_stroke = Stroke::new(1.5, p.fg);
     style.visuals = v;
     ctx.set_global_style(style);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("sedge-palette"), *p));
