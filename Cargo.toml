@@ -4,7 +4,7 @@ members = ["crates/sedge-kit", "crates/thrum-core", "crates/thrum-audio", "app",
 default-members = ["crates/sedge-kit", "crates/thrum-core", "crates/thrum-audio", "app"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 license = "MIT"
 
